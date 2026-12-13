@@ -6,6 +6,7 @@ import '../data/app_database.dart';
 import '../data/health_repository.dart';
 import '../main.dart';
 import '../models/body_area_health.dart';
+import '../models/body_directory.dart';
 import '../models/metric_source.dart';
 import '../models/report_models.dart' show kUnlinkedReportType;
 import '../utils/format.dart';
@@ -39,7 +40,7 @@ class RecordsPage extends StatefulWidget {
 /// 记录条目类型。随访记录（FOLLOW_UP_RECORD）暂无创建入口，先不做。
 enum _RecKind { report, image, unlinked, manual }
 
-class _RecordsPageState extends State<RecordsPage> {
+class _RecordsPageState extends State<RecordsPage> with ArchiveRefresh<RecordsPage> {
   /// 资料类型筛选：all / report（化验报告）/ image（影像·图文报告）/ manual（手动·日常记录）。
   static const List<(String, String)> _typeFilters = [
     ('全部', 'all'),
@@ -60,6 +61,7 @@ class _RecordsPageState extends State<RecordsPage> {
 
   List<RealEntry> _real = [];
   List<MedicalReport> _reports = [];
+  Map<int, Set<String>> _reportAreas = {};
   Map<int, int> _reportMetricCounts = {};
   Map<int, List<String>> _reportMetricNames = {};
   Map<int, bool> _reportHasAbnormal = {};
@@ -117,19 +119,32 @@ class _RecordsPageState extends State<RecordsPage> {
         final counts = <int, int>{};
         final metricNames = <int, List<String>>{};
         final hasAbnormal = <int, bool>{};
-        for (final r in reports) {
-          final reportMetrics = await repo.getMetricsByReport(r.id);
-          counts[r.id] = reportMetrics.length;
-          metricNames[r.id] = [for (final m in reportMetrics) m.metricName];
-          hasAbnormal[r.id] = reportMetrics.any((m) =>
-              isMetricAbnormalStatus(m.status) || m.status.contains('异常'));
+        final links = await repo.getAllReportOrganLinks();
+        final areas = reportAreasById(metrics, links);
+        for (final m in metrics) {
+          final id = m.reportId;
+          if (id == null) continue;
+          counts[id] = (counts[id] ?? 0) + 1;
+          metricNames.putIfAbsent(id, () => []).add(m.metricName);
+          if (isMetricAbnormalStatus(m.status) || m.status.contains('异常')) {
+            hasAbnormal[id] = true;
+          }
         }
-        final tags = await repo.getDistinctReportTags();
-        final hospitals = await repo.getDistinctHospitals();
+        final frequency = <String, int>{};
+        final names = <String>{};
+        for (final r in reports) {
+          for (final tag in HealthRepository.parseTags(r.tags)) {
+            frequency[tag] = (frequency[tag] ?? 0) + 1;
+          }
+          if (r.hospitalName.trim().isNotEmpty) names.add(r.hospitalName.trim());
+        }
+        final tags = frequency.keys.toList()..sort((a,b) => frequency[b]!.compareTo(frequency[a]!));
+        final hospitals = names.toList()..sort();
         if (mounted) {
           setState(() {
             _real = entries;
             _reports = reports;
+            _reportAreas = areas;
             _reportMetricCounts = counts;
             _reportMetricNames = metricNames;
             _reportHasAbnormal = hasAbnormal;
@@ -408,7 +423,7 @@ class _RecordsPageState extends State<RecordsPage> {
   /// 复用首页那套 [showAddDataSheet]，不另起一套业务逻辑；回来后刷新时间轴。
   Future<void> _openAddMenu() async {
     await showAddDataSheet(context);
-    if (mounted) _load();
+    refreshWhenVisible(_load);
   }
 
   /// 「筛选」胶囊上的角标数：器官 + 高级筛选（时间 / 只看异常 / 标签 / 医院）。
@@ -458,8 +473,7 @@ class _RecordsPageState extends State<RecordsPage> {
           ? _RecKind.unlinked
           : (count > 0 ? _RecKind.report : _RecKind.image);
       if (!_matchesType(kind)) continue;
-      final areas = affectedBodyAreasForRawMetricNames(
-          _reportMetricNames[r.id] ?? const []);
+      final areas = _reportAreas[r.id] ?? const <String>{};
       if (_organFilter != null && !areas.contains(_organFilter)) continue;
       if (!_filter.matchesReport(
         r,

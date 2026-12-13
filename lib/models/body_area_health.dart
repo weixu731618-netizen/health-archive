@@ -5,6 +5,7 @@ import 'metric_dictionary.dart';
 /// 指标分类（血糖 / 血脂 / 电解质 / 肝功能 / 肾功能 / 肿瘤标志物…）不进这一层，
 /// 它们下沉到所属器官 / 系统内部，见 [metricGroupLabelForSystem]。
 const List<String> coreBodyAreaOrder = [
+  '脑与神经',
   '心血管',
   '呼吸系统',
   '消化系统',
@@ -19,6 +20,8 @@ const List<String> coreBodyAreaOrder = [
   '骨骼关节',
   '皮肤与足部',
   '生殖系统',
+  '乳腺',
+  '肌肉与软组织',
   '其他',
 ];
 
@@ -138,7 +141,16 @@ class HealthTopicSummary {
 /// 指标分类级别的值（血糖代谢 / 电解质 / 甲状腺 / 肿瘤标志物…）在这里被归并进
 /// 所属器官 / 系统，不再单独成为一级节点。未知值一律落到「其他」。
 String bodyAreaForSystem(String system) {
-  switch (system.trim()) {
+  final name = system.trim();
+  if (coreBodyAreaOrder.contains(name)) return name;
+  switch (name) {
+    case '大脑':
+    case '脑':
+    case '神经系统':
+      return '脑与神经';
+    case '肌肉':
+    case '软组织':
+      return '肌肉与软组织';
     case '肾脏':
     case '尿常规':
     case '泌尿':

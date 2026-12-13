@@ -68,3 +68,33 @@ class IosLargeTitleScaffold extends StatelessWidget {
     );
   }
 }
+
+/// 拍照、识别、核对之间使用 pushReplacement，首个路由结束时可能仍在录入。
+/// 等原页面重新可见再读取档案，避免只在保存前刷新一次。
+mixin ArchiveRefresh<T extends StatefulWidget> on State<T> {
+  VoidCallback? _pendingRefresh;
+
+  void refreshWhenVisible(VoidCallback refresh) {
+    if (!mounted) return;
+    _pendingRefresh = refresh;
+    _checkVisibility();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _checkVisibility();
+  }
+
+  void _checkVisibility() {
+    final visible = ModalRoute.isCurrentOf(context) ?? true;
+    if (visible && _pendingRefresh != null) {
+      final refresh = _pendingRefresh!;
+      _pendingRefresh = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) refresh();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+}

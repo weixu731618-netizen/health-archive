@@ -22,7 +22,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with ArchiveRefresh<HomePage> {
   // —— 换机不丢数据（V1 无登录 / 云同步，只靠本地 zip 备份）——
   static const String _kRestoreHintDismissedKey = 'home_restore_hint_dismissed';
   static const String _kBackupNudgeAckKey = 'home_backup_nudge_ack_at';
@@ -93,7 +93,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _push(Widget page) => Navigator.of(context)
       .push(MaterialPageRoute(builder: (_) => page))
-      .then((_) => _load());
+      .then((_) => refreshWhenVisible(_load));
 
   @override
   Widget build(BuildContext context) {

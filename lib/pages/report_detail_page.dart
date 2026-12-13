@@ -14,6 +14,7 @@ import '../widgets/ios_button.dart';
 import '../widgets/ios_tap.dart';
 import '../models/app_metadata.dart';
 import '../models/body_area_health.dart';
+import '../models/body_directory.dart';
 import '../models/danger_signals.dart';
 import '../models/report_models.dart'
     show ExamSummary, kUnlinkedReportType;
@@ -65,11 +66,11 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
     }
     try {
       final report = await repo.getReportById(rid);
+      if (report != null && report.profileId != repo.activeProfileId) {
+        throw StateError('档案已切换');
+      }
       final metrics = await repo.getMetricsByReport(rid);
-      List<String> organs = const [];
-      try {
-        organs = await repo.getReportOrgans(rid);
-      } catch (_) {}
+      final organs = await repo.getReportOrgans(rid);
       if (mounted) {
         setState(() {
           _report = report;
@@ -390,6 +391,16 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
             const SizedBox(height: 12),
             _originalRow(_report!.sourceImagePath!),
           ],
+          const SizedBox(height: 12),
+          HealthCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: HealthRow(
+              title: _effectiveAreas.isEmpty ? '选择身体部位' : '关联部位',
+              subtitle: _effectiveAreas.isEmpty ? null : _effectiveAreas.join('、'),
+              trailing: const Icon(CupertinoIcons.chevron_forward, size: 15, color: CupertinoColors.systemGrey2),
+              onTap: _editAreas,
+            ),
+          ),
           if (_exam != null && !_exam!.isEmpty) ...[
             _ExamSummaryView(exam: _exam!),
           ],
@@ -402,11 +413,6 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
                     fontSize: 14, color: AppColors.textPrimary, height: 1.5),
               ),
             ),
-          ],
-          // 关联器官：化验单从指标推导，影像 / 图文报告用保存时手选的。
-          if (_effectiveAreas.isNotEmpty) ...[
-            const HealthSectionHeader('关联器官'),
-            _AffectedBodyAreasCard(areas: _effectiveAreas),
           ],
           // 影像/病理等图文报告没有结构化指标，收起「检查指标」区块；
           // 若连结论文字也没有，给一句说明避免页面过空。
@@ -487,10 +493,28 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
     return list;
   }
 
+  Future<void> _editAreas() async {
+    final report = _report;
+    final repo = appRepository;
+    if (report == null || repo == null || report.profileId != repo.activeProfileId) return;
+    final fixed = affectedBodyAreasForMetrics(_metrics).toSet();
+    final selected = _organs.map(normalizeReportArea).toSet();
+    final result = await Navigator.of(context).push<Set<String>>(
+      CupertinoPageRoute(builder: (_) => _AreaPicker(fixed: fixed, selected: selected)),
+    );
+    if (result == null || !mounted || repo.activeProfileId != report.profileId) return;
+    try {
+      await repo.setReportOrgans(report.id, result, profileId: report.profileId);
+      if (mounted) setState(() => _organs = result.toList());
+    } catch (_) {
+      if (mounted) showToast(context, '关联部位保存失败，请重试');
+    }
+  }
+
   /// 关联器官 = 显式关联（影像 / 图文报告手选）∪ 从指标推导（化验单）。
   List<String> get _effectiveAreas {
     final set = <String>{
-      ..._organs,
+      ..._organs.map(normalizeReportArea),
       ...affectedBodyAreasForMetrics(_metrics),
     }..removeWhere((e) => e.trim().isEmpty);
     final list = set.toList()..sort();
@@ -508,33 +532,64 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
   }
 }
 
-class _AffectedBodyAreasCard extends StatelessWidget {
-  final List<String> areas;
+class _AreaPicker extends StatefulWidget {
+  final Set<String> fixed;
+  final Set<String> selected;
+  const _AreaPicker({required this.fixed, required this.selected});
 
-  const _AffectedBodyAreasCard({required this.areas});
+  @override
+  State<_AreaPicker> createState() => _AreaPickerState();
+}
+
+class _AreaPickerState extends State<_AreaPicker> {
+  late final _chosen = {...widget.selected};
+  String _query = '';
 
   @override
   Widget build(BuildContext context) {
-    final text = areas.isEmpty ? '暂无可追溯的身体部位影响' : areas.join('、');
-    return HealthCard(
-      child: Row(
+    final options = {...coreBodyAreaOrder, ...widget.selected}
+        .where((name) => matchesBodyArea(name, _query));
+    return Scaffold(
+      appBar: archiveNavigationBar('关联部位', trailing: CupertinoButton(
+        padding: EdgeInsets.zero,
+        onPressed: () => Navigator.pop(context, _chosen),
+        child: const Text('完成'),
+      )),
+      body: SafeArea(child: ListView(
+        padding: const EdgeInsets.all(16),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [
-          const Icon(CupertinoIcons.rectangle_stack,
-              size: 20, color: AppColors.primary),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              text,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
-              ),
-            ),
-          ),
+          CupertinoSearchTextField(placeholder: '搜索器官或身体部位', onChanged: (v) => setState(() => _query = v)),
+          Padding(padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(widget.fixed.isEmpty ? '可选择多个部位，原件只保存一份。' : '可选择多个部位。由检查指标关联的部位会自动保留。',
+              style: const TextStyle(color: AppColors.textSecondary, fontSize: 14))),
+          if (options.isEmpty) const Text('未找到匹配的部位')
+          else HealthCard(padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(children: [
+              for (final name in options)
+                _option(name),
+            ])),
         ],
-      ),
+      )),
     );
+  }
+
+  Widget _option(String name) {
+    final fixed = widget.fixed.contains(name);
+    final selected = fixed || _chosen.contains(name);
+    return Semantics(selected: selected, enabled: !fixed, child: CupertinoButton(
+      padding: EdgeInsets.zero,
+      onPressed: fixed ? null : () => setState(() {
+        if (!_chosen.remove(name)) _chosen.add(name);
+      }),
+      child: Row(children: [
+        Expanded(child: Text(name, style: const TextStyle(color: AppColors.textPrimary))),
+        if (fixed) const Text('指标关联', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+        const SizedBox(width: 8),
+        Icon(selected ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.circle,
+          color: fixed || !selected ? CupertinoColors.systemGrey3 : AppColors.primary),
+      ]),
+    ));
   }
 }
 

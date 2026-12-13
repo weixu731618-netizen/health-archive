@@ -10,6 +10,9 @@ import '../services/followup_scheduler.dart';
 import '../utils/patient_name_match.dart';
 import 'app_database.dart';
 
+/// 身体目录只读取报告索引，不取 OCR 正文和体检明细。
+typedef ReportHeader = ({int id, DateTime reportDate, String hospitalName, String reportType, bool hasOriginal});
+
 /// 展示层用的「当前档案资料」轻量视图（字段名沿用旧的 user_profile，减少页面改动）。
 class ProfileView {
   final int personId;
@@ -563,6 +566,21 @@ class HealthRepository {
   Future<void> deleteAllergy(int id) =>
       (_db.delete(_db.allergies)..where((t) => t.id.equals(id))).go();
 
+  Future<List<ReportHeader>> getReportHeaders() async {
+    final t = _db.medicalReports;
+    final rows = await (_db.selectOnly(t)
+          ..addColumns([t.id, t.reportDate, t.hospitalName, t.reportType, t.sourceImagePath])
+          ..where(t.profileId.equals(_activeProfileId))
+          ..orderBy([OrderingTerm.desc(t.reportDate), OrderingTerm.desc(t.id)]))
+        .get();
+    return [
+      for (final row in rows)
+        (id: row.read(t.id)!, reportDate: row.read(t.reportDate)!,
+         hospitalName: row.read(t.hospitalName)!, reportType: row.read(t.reportType)!,
+         hasOriginal: (row.read(t.sourceImagePath) ?? '').trim().isNotEmpty),
+    ];
+  }
+
   /// 查询全部报告（按日期倒序，最新在前）
   Future<List<MedicalReport>> getAllReports() {
     final q = _db.select(_db.medicalReports)
@@ -956,15 +974,18 @@ class HealthRepository {
 
   // ---------- 03：报告 ↔ 身体部位关联 ----------
 
-  /// 覆盖式设置一份报告的关联部位（先清后插）。areaName 用 13 大类之一。
+  /// 覆盖式设置一份报告的关联部位（先清后插）。保留原件及指标。
   Future<void> setReportOrgans(
     int reportId,
     Iterable<String> areas, {
     int? profileId,
   }) async {
-    await ensureDefaultPersonProfile();
     final pid = profileId ?? _activeProfileId;
     await _db.transaction(() async {
+      final report = await getReportById(reportId);
+      if (report == null || report.profileId != pid) {
+        throw StateError('报告已删除或不属于当前档案');
+      }
       await (_db.delete(_db.reportOrgans)
             ..where((t) => t.reportId.equals(reportId)))
           .go();

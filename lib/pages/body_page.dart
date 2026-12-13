@@ -11,7 +11,8 @@ import '../utils/format.dart';
 import '../widgets/health_status_card.dart';
 import '../widgets/health_ui.dart';
 import '../widgets/ios_nav.dart';
-import '../widgets/ios_tap.dart';
+import '../data/health_repository.dart';
+import '../models/body_directory.dart';
 import '../widgets/normal_items_toggle.dart';
 import '../widgets/profile_switcher.dart';
 import 'add_page.dart';
@@ -19,6 +20,9 @@ import 'daily_history_page.dart';
 import 'metric_history_page.dart';
 import 'reminders_page.dart';
 import 'report_detail_page.dart';
+import 'original_report_page.dart';
+import '../utils/report_export.dart';
+import '../widgets/toast.dart';
 
 /// 「身体」tab = 器官导航：各部位最近有什么记录、哪里需要关注、哪里暂无资料。
 /// 纯读档案聚合，不做慢病管理，不做体检计划，不打健康评分。
@@ -29,44 +33,42 @@ class BodyPage extends StatefulWidget {
   State<BodyPage> createState() => _BodyPageState();
 }
 
-/// 部位在身体页里显示的单一状态词。优先级从高到低。
-enum _AreaState { followUp, attention, longTerm, hasRecord, noRecord }
-
-extension on _AreaState {
-  String get label => switch (this) {
-        _AreaState.followUp => '等待复查',
-        _AreaState.attention => '需要关注',
-        _AreaState.longTerm => '长期关注',
-        _AreaState.hasRecord => '近期有记录',
-        _AreaState.noRecord => '暂无记录',
-      };
-}
-
 class _AreaRow {
   final BodyAreaHealthSummary area;
-  final _AreaState state;
+  final List<ReportHeader> reports;
+  final DailyHealthRecord? daily;
+  final bool longTerm;
+  const _AreaRow(this.area, this.reports, this.daily, this.longTerm);
 
-  /// 该部位当前未完成的复查 / 随访任务数（§3：显示「N 项待复查」而非统一「等待复查」）。
-  final int followUpCount;
+  bool get hasData =>
+      reports.isNotEmpty ||
+      area.metrics.isNotEmpty ||
+      daily != null ||
+      longTerm;
+  bool get attention => area.status == '异常' || area.status == '需关注';
 
-  /// 该部位最近一条日常记录的一句话（如「血压 138/88 · 3 天前」）；没有则 null。
-  final String? dailyHint;
-
-  const _AreaRow(this.area, this.state,
-      {this.followUpCount = 0, this.dailyHint});
-
-  int get abnormalCount => area.abnormalCount;
+  DateTime? get latest {
+    final dates = [
+      if (reports.isNotEmpty) reports.first.reportDate,
+      if (area.latestMeasuredAt case final date?) date,
+      if (daily != null) daily!.measuredAt,
+    ];
+    return dates.isEmpty ? null : dates.reduce((a, b) => a.isAfter(b) ? a : b);
+  }
 }
 
-/// §4：顶部三个统计既是数字也是筛选器。null = 不筛选（显示全部部位）。
-enum _StatFilter { hasRecord, attention, noRecord }
+enum _View { saved, all, attention }
 
-class _BodyPageState extends State<BodyPage> {
+class _BodyPageState extends State<BodyPage> with ArchiveRefresh<BodyPage> {
   List<HealthMetric> _real = [];
   List<_AreaRow> _rows = const [];
+  List<ReportHeader> _unassigned = const [];
   bool _loading = true;
-  String? _error;
-  _StatFilter? _statFilter;
+  bool _failed = false;
+  bool _expanded = false;
+  _View _view = _View.saved;
+  String _query = '';
+  int _generation = 0;
 
   @override
   void initState() {
@@ -75,240 +77,232 @@ class _BodyPageState extends State<BodyPage> {
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    if (!mounted) return;
+    final generation = ++_generation;
+    final repo = appRepository;
+    if (repo == null) {
+      setState(() => _loading = false);
+      return;
+    }
+    final pid = repo.activeProfileId;
     try {
-      final repo = appRepository;
-      if (repo == null) {
-        if (mounted) {
-          setState(() {
-            _real = const [];
-            _rows = const [];
-            _loading = false;
-            _error = null;
-          });
+      final metrics = await repo.getAllMetrics();
+      final directory = BodyDirectory(await repo.getReportHeaders(), metrics,
+          await repo.getAllReportOrganLinks());
+      final daily = <String, DailyHealthRecord>{};
+      for (final d in await repo.getAllDailyRecords()) {
+        for (final name in areasForDailyType(d.type)) {
+          daily.putIfAbsent(name, () => d);
         }
+      }
+      final longTerm = {
+        for (final d in await repo.getChronicDiseases())
+          if (d.status != '已恢复') ..._areasForCondition(d.conditionCode),
+      };
+      final summaries = {
+        for (final a in buildBodyAreaHealthFromMetrics(metrics)) a.name: a
+      };
+      if (!mounted ||
+          generation != _generation ||
+          pid != repo.activeProfileId) {
         return;
       }
-      final metrics = await repo.getAllMetrics();
-      final reminders = await repo.getActiveReminders();
-      final diseases = await repo.getChronicDiseases();
-      // 显式关联到某部位、但没有结构化指标的报告（影像 / 图文报告）。
-      final reportLinks = await repo.getAllReportOrganLinks();
-      final areasWithReport = <String>{
-        for (final areas in reportLinks.values) ...areas,
-      };
-      // 日常记录（血压 / 血糖 / 体重 / 心率 / 腰围）→ 每个器官最近一条。
-      final dailies = await repo.getAllDailyRecords(); // 已按时间倒序
-      final now0 = DateTime.now();
-      final latestDailyByArea = <String, DailyHealthRecord>{};
-      for (final d in dailies) {
-        for (final area in areasForDailyType(d.type)) {
-          latestDailyByArea.putIfAbsent(area, () => d);
-        }
-      }
-      String? dailyHint(String areaName) {
-        final d = latestDailyByArea[areaName];
-        if (d == null) return null;
-        final days = now0.difference(d.measuredAt).inDays;
-        final ago = days <= 0
-            ? '今天'
-            : days == 1
-                ? '昨天'
-                : '$days 天前';
-        return '${dailyReadingHint(d.type, d.value1, d.value2)} · $ago';
-      }
-
-      // 每个部位有几个「该处理了」的复查 / 随访任务——只算已过期或 30 天内到期的。
-      // 排到几个月后的复查不该让器官显橙点（否则"设了复查反而更红"）。
-      final now = DateTime.now();
-      final soon = DateTime(now.year, now.month, now.day + 30);
-      final followUpCountByArea = <String, int>{};
-      for (final r in reminders) {
-        if (r.enabled && (r.kind == 'recheck' || r.kind == 'followup') &&
-            r.completedAt == null &&
-            r.dueDate != null &&
-            r.dueDate!.isBefore(soon)) {
-          for (final area in _areasForReminder(r)) {
-            followUpCountByArea.update(area, (v) => v + 1, ifAbsent: () => 1);
-          }
-        }
-      }
-      // 关联到已确认慢性病的部位
-      final longTermAreas = <String>{};
-      for (final d in diseases) {
-        if (d.status == '已恢复') continue;
-        longTermAreas.addAll(_areasForCondition(d.conditionCode));
-      }
-
-      final areas = buildBodyAreaHealthFromMetrics(metrics);
-      final rows = [
-        for (final a in areas)
-          _AreaRow(
-            a,
-            _stateFor(
-              a,
-              followUp: (followUpCountByArea[a.name] ?? 0) > 0,
-              longTerm: longTermAreas.contains(a.name),
-              hasReport: areasWithReport.contains(a.name),
-              hasDaily: latestDailyByArea.containsKey(a.name),
-            ),
-            followUpCount: followUpCountByArea[a.name] ?? 0,
-            dailyHint: dailyHint(a.name),
-          ),
-      ];
-
-      if (mounted) {
-        setState(() {
-          _real = metrics;
-          _rows = rows;
-          _loading = false;
-          _error = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
+      setState(() {
+        _real = metrics;
+        _rows = [
+          for (final name in coreBodyAreaOrder)
+            _AreaRow(summaries[name]!, directory.byArea[name] ?? const [],
+                daily[name], longTerm.contains(name)),
+        ];
+        _unassigned = directory.unassigned;
+        _loading = false;
+        _failed = false;
+      });
+    } catch (_) {
+      if (mounted && generation == _generation) {
         setState(() {
           _loading = false;
-          _error = '加载失败：$e';
+          _failed = true;
         });
       }
     }
   }
 
-  _AreaState _stateFor(
-    BodyAreaHealthSummary a, {
-    required bool followUp,
-    required bool longTerm,
-    bool hasReport = false,
-    bool hasDaily = false,
-  }) {
-    if (followUp) return _AreaState.followUp;
-    if (a.status == '异常' || a.status == '需关注') return _AreaState.attention;
-    if (longTerm) return _AreaState.longTerm;
-    // 有结构化指标 / 显式关联的影像图文报告 / 日常记录，都算「有记录」。
-    if (a.metrics.isNotEmpty || hasReport || hasDaily) {
-      return _AreaState.hasRecord;
-    }
-    return _AreaState.noRecord;
+  Future<void> _add([String? name]) async {
+    await showAddDataSheet(context, contextArea: name);
+    refreshWhenVisible(_load);
   }
 
-  bool get _hasAnyRecord => _rows.any((r) =>
-      r.area.metrics.isNotEmpty ||
-      r.state == _AreaState.hasRecord ||
-      r.state == _AreaState.attention);
-
-  /// §4：某行属于哪个统计桶（与 [_OverviewCard] 的计数口径一致）。
-  static _StatFilter _bucketOf(_AreaState s) => switch (s) {
-        _AreaState.followUp || _AreaState.attention => _StatFilter.attention,
-        _AreaState.longTerm || _AreaState.hasRecord => _StatFilter.hasRecord,
-        _AreaState.noRecord => _StatFilter.noRecord,
-      };
-
-  /// 「身体记录」列表：按顶部选中的统计筛选（未选则全部）。
-  List<_AreaRow> get _recordRows => _statFilter == null
-      ? _rows
-      : _rows.where((r) => _bucketOf(r.state) == _statFilter).toList();
+  Future<void> _open(_AreaRow row) async {
+    FocusScope.of(context).unfocus();
+    await Navigator.of(context).push(CupertinoPageRoute<void>(
+      builder: (_) => BodySystemDetailPage(area: row.area, allMetrics: _real),
+    ));
+    if (mounted) await _load();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: RefreshIndicator.adaptive(
-        onRefresh: _load,
-        child: CustomScrollView(
-          slivers: [
-            CupertinoSliverNavigationBar(
-              largeTitle: const Text('身体'),
-              backgroundColor:
-                  AppColors.background.withValues(alpha: 0.85),
-              trailing: const Material(type: MaterialType.transparency, child: ProfileSwitcher()),
+    final searching = _query.trim().isNotEmpty;
+    final saved = _rows.where((r) => r.hasData).toList();
+    final visible = _rows.where((r) {
+      if (searching) return matchesBodyArea(r.area.name, _query);
+      return switch (_view) {
+        _View.saved => r.hasData,
+        _View.all => true,
+        _View.attention => r.attention,
+      };
+    }).toList();
+    if (_view != _View.all && !searching) {
+      visible.sort((a, b) => (b.latest?.millisecondsSinceEpoch ?? 0)
+          .compareTo(a.latest?.millisecondsSinceEpoch ?? 0));
+    }
+    return IosLargeTitleScaffold(
+      title: '身体',
+      onRefresh: _load,
+      trailing: const Material(
+          type: MaterialType.transparency, child: ProfileSwitcher()),
+      children: [
+        if (_loading)
+          const Padding(
+              padding: EdgeInsets.all(48),
+              child: Center(child: CupertinoActivityIndicator()))
+        else if (_failed)
+          CupertinoButton(onPressed: _load, child: const Text('加载失败，点此重试'))
+        else ...[
+          const SizedBox(height: 8),
+          CupertinoSearchTextField(
+            placeholder: '查找部位，如肾脏、甲状腺、膝盖',
+            onChanged: (value) => setState(() => _query = value),
+          ),
+          if (!searching) ...[
+            const SizedBox(height: 14),
+            CupertinoSlidingSegmentedControl<_View>(
+              groupValue: _view,
+              children: const {
+                _View.saved: Text('有资料'),
+                _View.all: Text('全部部位'),
+                _View.attention: Text('需要关注'),
+              },
+              onValueChanged: (v) {
+                if (v != null) setState(() => _view = v);
+              },
             ),
-            if (_loading)
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.only(top: 120),
-                  child: Center(child: CupertinoActivityIndicator()),
-                ),
-              )
-            else if (_error != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(_error!,
-                      style:
-                          const TextStyle(color: AppColors.textSecondary)),
-                ),
-              )
-            else if (!_hasAnyRecord)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: _BodyEmptyState(
-                  onAdd: () async {
-                    await showAddDataSheet(context);
-                    if (mounted) _load();
-                  },
-                ),
-              )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 108),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                          _OverviewCard(
-                            rows: _rows,
-                            selected: _statFilter,
-                            onSelect: (f) => setState(() =>
-                                _statFilter = _statFilter == f ? null : f),
-                          ),
-                          HealthSectionHeader(
-                            '身体图谱',
-                            actionLabel:
-                                _statFilter != null ? '清除筛选' : null,
-                            onAction: _statFilter != null
-                                ? () => setState(() => _statFilter = null)
-                                : null,
-                          ),
-                          if (_recordRows.isEmpty)
-                            const HealthCard(
-                              child: Text('没有符合当前筛选的部位',
-                                  style: TextStyle(
-                                      fontSize: 13,
-                                      color: AppColors.textSecondary)),
-                            )
-                          else
-                            HealthCard(
-                              padding:
-                                  const EdgeInsets.fromLTRB(18, 6, 18, 6),
-                              child: Column(
-                                children: [
-                                  for (final r in _recordRows)
-                                    _AreaListRow(
-                                      row: r,
-                                      onTap: () => _openAreaDetail(r.area),
-                                    ),
-                                ],
-                              ),
-                            ),
-                        ]),
-                      ),
-                ),
-              ],
+          ],
+          if (!searching && _view == _View.saved && _unassigned.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            HealthCard(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+                child: Column(children: [
+                  HealthRow(
+                    leading: const Icon(CupertinoIcons.tray,
+                        color: AppColors.primary),
+                    title: '待归类报告',
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text('${_unassigned.length} 份',
+                          style:
+                              const TextStyle(color: AppColors.textSecondary)),
+                      const SizedBox(width: 8),
+                      Icon(
+                          _expanded
+                              ? CupertinoIcons.chevron_up
+                              : CupertinoIcons.chevron_down,
+                          size: 15),
+                    ]),
+                    onTap: () => setState(() => _expanded = !_expanded),
+                  ),
+                  if (_expanded)
+                    for (final report in _unassigned)
+                      _ReportSourceCard(
+                          report: report,
+                          metricCount: 0,
+                          onTap: () async {
+                            await Navigator.of(context).push(
+                                CupertinoPageRoute<void>(
+                                    builder: (_) =>
+                                        ReportDetailPage(reportId: report.id)));
+                            if (mounted) await _load();
+                          }),
+                ])),
+          ],
+          if (visible.isNotEmpty) ...[
+            HealthSectionHeader(searching
+                ? '匹配部位'
+                : _view == _View.saved
+                    ? '最近更新'
+                    : _view == _View.all
+                        ? '身体部位'
+                        : '指标需关注'),
+            HealthCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Column(children: [
+                for (final row in visible) ...[
+                  if (row != visible.first)
+                    const Divider(
+                        height: 1,
+                        thickness: 0.4,
+                        indent: 40,
+                        color: Color(0xFFDADAE0)),
+                  _AreaListRow(row: row, onTap: () => _open(row)),
+                ],
+              ]),
             ),
-      ),
+          ] else if (!searching &&
+              _view == _View.saved &&
+              saved.isEmpty &&
+              _unassigned.isEmpty)
+            _BodyEmptyState(onAdd: _add)
+          else if (searching || _view != _View.saved)
+            Padding(
+                padding: const EdgeInsets.all(28),
+                child: Text(searching ? '未找到匹配的部位' : '暂无需要关注的指标',
+                    textAlign: TextAlign.center)),
+        ],
+      ],
     );
   }
+}
 
+class _AreaListRow extends StatelessWidget {
+  final _AreaRow row;
+  final VoidCallback onTap;
+  const _AreaListRow({required this.row, required this.onTap});
 
-  void _openAreaDetail(BodyAreaHealthSummary area) {
-    Navigator.of(context)
-        .push(MaterialPageRoute(
-          builder: (_) => BodySystemDetailPage(
-            area: area,
-            allMetrics: _real,
-            isExample: false,
-          ),
-        ))
-        .then((_) => _load());
+  @override
+  Widget build(BuildContext context) {
+    final daily = row.daily;
+    final details = [
+      if (row.reports.isNotEmpty) '${row.reports.length} 份报告',
+      if (row.latest case final date?) formatDate(date),
+      if (row.reports.isEmpty && daily != null)
+        dailyReadingHint(daily.type, daily.value1, daily.value2),
+      if (row.longTerm && row.latest == null) '长期关注',
+    ];
+    return HealthRow(
+      leading: Icon(
+          row.reports.isNotEmpty
+              ? CupertinoIcons.folder_fill
+              : row.hasData
+                  ? CupertinoIcons.doc_text
+                  : CupertinoIcons.folder,
+          color: row.hasData ? AppColors.primary : CupertinoColors.systemGrey3,
+          size: 25),
+      title: row.area.name,
+      subtitle: details.isEmpty ? null : details.join(' · '),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (row.attention)
+          Text(
+              row.area.abnormalCount > 0
+                  ? '${row.area.abnormalCount} 项指标异常'
+                  : '需关注',
+              style: const TextStyle(fontSize: 12, color: AppColors.warning)),
+        const SizedBox(width: 6),
+        const Icon(CupertinoIcons.chevron_forward,
+            size: 15, color: CupertinoColors.systemGrey2),
+      ]),
+      onTap: onTap,
+    );
   }
 }
 
@@ -330,11 +324,11 @@ Set<String> _areasForCondition(String? code) {
 
 /// 一条复查 / 随访提醒 → 受影响的身体部位集合。
 /// 先按 conditionCode 走字典；再用提醒标题里是否包含部位名兜底。
-/// 对外暴露给首页「待跟进」用（判断某复查提醒关联了哪些器官）。
-Set<String> areasForReminder(Reminder r) => _areasForReminder(r);
-
 Set<String> _areasForReminder(Reminder r) {
-  final out = <String>{..._areasForCondition(r.conditionCode)};
+  final out = <String>{
+    ..._areasForCondition(r.conditionCode),
+    if (r.areaName != null) r.areaName!
+  };
   for (final area in coreBodyAreaOrder) {
     for (final seg in area.split('/')) {
       if (seg.trim().isNotEmpty && r.title.contains(seg.trim())) out.add(area);
@@ -356,159 +350,6 @@ String? _areaForDailyType(String t) {
   return null;
 }
 
-/// 身体记录概览：有近期记录 / 需要关注 / 暂无记录 三个计数（不用百分比）。
-/// §3：一个部位的状态用一句话表达。
-/// 有真实复查任务 → 「N 项待复查」；只是指标异常 → 「N 项指标异常」；否则用状态词。
-/// 「异常 ≠ 等待复查」——两者分开。
-///
-/// 颜色：文字一律走灰色（由调用方渲染），分类信号交给左侧小圆点 [dot]。
-/// 只有真正需要现在处理的（已到期复查）才在别处用橙色，普通异常 / 待复查不抢注意力。
-({String text, Color? dot}) _areaStatusLine(_AreaRow row) {
-  if (row.followUpCount > 0) {
-    return (text: '${row.followUpCount} 项待复查', dot: AppColors.warning);
-  }
-  if (row.state == _AreaState.attention && row.abnormalCount > 0) {
-    return (
-      text: '${row.abnormalCount} 项指标异常',
-      dot: row.area.status == '异常' ? AppColors.abnormal : AppColors.warning,
-    );
-  }
-  // 没有化验指标、但有日常记录 → 直接把最近一条读数亮出来。
-  if (row.area.metrics.isEmpty && row.dailyHint != null) {
-    return (text: row.dailyHint!, dot: null);
-  }
-  return (text: row.state.label, dot: null);
-}
-
-class _OverviewCard extends StatelessWidget {
-  final List<_AreaRow> rows;
-  final _StatFilter? selected;
-  final ValueChanged<_StatFilter> onSelect;
-  const _OverviewCard({
-    required this.rows,
-    required this.selected,
-    required this.onSelect,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    var attention = 0;
-    var hasRecord = 0;
-    var noRecord = 0;
-    for (final r in rows) {
-      switch (r.state) {
-        case _AreaState.followUp:
-        case _AreaState.attention:
-          attention++;
-        case _AreaState.longTerm:
-        case _AreaState.hasRecord:
-          hasRecord++;
-        case _AreaState.noRecord:
-          noRecord++;
-      }
-    }
-    return HealthCard(
-      child: Row(
-        children: [
-          _OverviewStat(
-            n: hasRecord,
-            label: '有近期记录',
-            color: AppColors.normal,
-            selected: selected == _StatFilter.hasRecord,
-            onTap: () => onSelect(_StatFilter.hasRecord),
-          ),
-          _OverviewStat(
-            n: attention,
-            label: '需要关注',
-            color: AppColors.warning,
-            selected: selected == _StatFilter.attention,
-            onTap: () => onSelect(_StatFilter.attention),
-          ),
-          _OverviewStat(
-            n: noRecord,
-            label: '暂无记录',
-            color: AppColors.insufficient,
-            selected: selected == _StatFilter.noRecord,
-            onTap: () => onSelect(_StatFilter.noRecord),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _OverviewStat extends StatelessWidget {
-  final int n;
-  final String label;
-  final Color color;
-  final bool selected;
-  final VoidCallback onTap;
-  const _OverviewStat({
-    required this.n,
-    required this.label,
-    required this.color,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: IosTap(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(
-            color: selected
-                ? color.withValues(alpha: 0.10)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(children: [
-            Text('$n',
-                style: TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
-                    color: color)),
-            const SizedBox(height: 3),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 12.5,
-                    color: selected ? color : AppColors.textSecondary,
-                    fontWeight:
-                        selected ? FontWeight.w600 : FontWeight.w400)),
-          ]),
-        ),
-      ),
-    );
-  }
-}
-
-/// 「身体图谱」里的一行：色点 + 部位名 + 状态词，无 chevron、无发丝线。
-class _AreaListRow extends StatelessWidget {
-  final _AreaRow row;
-  final VoidCallback onTap;
-  const _AreaListRow({required this.row, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final line = _areaStatusLine(row);
-    return HealthRow(
-      leading: SizedBox(
-        width: 10,
-        child: line.dot == null ? null : Center(child: Dot(line.dot!, size: 8)),
-      ),
-      title: row.area.name,
-      trailing: Text(line.text,
-          style: const TextStyle(
-              fontSize: 13, color: AppColors.textSecondary)),
-      onTap: onTap,
-    );
-  }
-}
-
 class _BodyEmptyState extends StatelessWidget {
   final VoidCallback onAdd;
   const _BodyEmptyState({required this.onAdd});
@@ -520,27 +361,27 @@ class _BodyEmptyState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-        const Icon(CupertinoIcons.person_crop_circle,
-            size: 48, color: AppColors.insufficient),
-        const SizedBox(height: 16),
-        const Text('还没有身体健康记录',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary)),
-        const SizedBox(height: 8),
-        const Text('添加检查资料后，指标会自动归入对应身体部位，并逐步形成你的身体健康档案。',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
-        const SizedBox(height: 20),
-        Center(
-          child: CupertinoButton.filled(
-            onPressed: onAdd,
-            child: const Text('添加健康资料'),
+          const Icon(CupertinoIcons.person_crop_circle,
+              size: 48, color: AppColors.insufficient),
+          const SizedBox(height: 16),
+          const Text('还没有身体健康记录',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary)),
+          const SizedBox(height: 8),
+          const Text('添加检查资料后，指标会自动归入对应身体部位，并逐步形成你的身体健康档案。',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+          const SizedBox(height: 20),
+          Center(
+            child: CupertinoButton.filled(
+              onPressed: onAdd,
+              child: const Text('添加健康资料'),
+            ),
           ),
-        ),
-      ],
+        ],
       ),
     );
   }
@@ -563,7 +404,8 @@ class BodySystemDetailPage extends StatefulWidget {
   State<BodySystemDetailPage> createState() => _BodySystemDetailPageState();
 }
 
-class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
+class _BodySystemDetailPageState extends State<BodySystemDetailPage>
+    with ArchiveRefresh<BodySystemDetailPage> {
   late List<HealthMetric> _allMetrics = widget.allMetrics;
   late BodyAreaHealthSummary _area = widget.area;
   bool _showNormalMetrics = false;
@@ -576,10 +418,9 @@ class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
   List<String> _longTerm = const [];
 
   /// reportId → 报告（用于「历史报告」列表显示日期 / 医院 / 类型）。
-  Map<int, MedicalReport> _reportsById = const {};
-
-  /// 显式关联到本部位、但没有指标喂进来的报告（主要是影像 / 图文报告）。
-  List<int> _extraReportIds = const [];
+  List<ReportHeader> _reports = const [];
+  bool _loading = true;
+  bool _failed = false;
 
   /// 本部位相关的日常记录类型 → 最近一条（血压 / 血糖 / 体重 / 心率 / 腰围）。
   Map<String, DailyHealthRecord> _dailyByType = const {};
@@ -592,76 +433,83 @@ class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
 
   Future<void> _reload() async {
     final repo = appRepository;
-    if (repo == null || widget.isExample) return;
-    final list = await repo.getAllMetrics();
-    final summaries = buildBodyAreaHealthFromMetrics(list);
-    final area = summaries.firstWhere(
-      (s) => s.name == widget.area.name,
-      orElse: () => BodyAreaHealthSummary(
-        name: widget.area.name,
-        status: '数据不足',
-        metrics: const [],
-      ),
-    );
-
-    Reminder? recheck;
+    if (repo == null || widget.isExample) {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+    final pid = repo.activeProfileId;
     try {
-      final reminders = await repo.getActiveReminders();
-      final mine = [
-        for (final r in reminders)
-          if (r.enabled && (r.kind == 'recheck' || r.kind == 'followup') &&
-              r.completedAt == null &&
-              r.dueDate != null &&
-              _areasForReminder(r).contains(widget.area.name))
-            r,
-      ]..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
-      recheck = mine.isEmpty ? null : mine.first;
-    } catch (_) {}
+      final list = await repo.getAllMetrics();
+      final summaries = buildBodyAreaHealthFromMetrics(list);
+      final area = summaries.firstWhere(
+        (s) => s.name == widget.area.name,
+        orElse: () => BodyAreaHealthSummary(
+          name: widget.area.name,
+          status: '数据不足',
+          metrics: const [],
+        ),
+      );
 
-    var longTerm = const <String>[];
-    try {
-      final diseases = await repo.getChronicDiseases();
-      longTerm = [
-        for (final d in diseases)
-          if (d.status != '已恢复' &&
-              _areasForCondition(d.conditionCode).contains(widget.area.name))
-            d.name,
-      ];
-    } catch (_) {}
+      Reminder? recheck;
+      try {
+        final reminders = await repo.getActiveReminders();
+        final mine = [
+          for (final r in reminders)
+            if (r.enabled &&
+                (r.kind == 'recheck' || r.kind == 'followup') &&
+                r.completedAt == null &&
+                r.dueDate != null &&
+                _areasForReminder(r).contains(widget.area.name))
+              r,
+        ]..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+        recheck = mine.isEmpty ? null : mine.first;
+      } catch (_) {}
 
-    var reportsById = const <int, MedicalReport>{};
-    try {
-      final reports = await repo.getAllReports();
-      reportsById = {for (final r in reports) r.id: r};
-    } catch (_) {}
+      var longTerm = const <String>[];
+      try {
+        final diseases = await repo.getChronicDiseases();
+        longTerm = [
+          for (final d in diseases)
+            if (d.status != '已恢复' &&
+                _areasForCondition(d.conditionCode).contains(widget.area.name))
+              d.name,
+        ];
+      } catch (_) {}
 
-    var extraReportIds = const <int>[];
-    try {
-      extraReportIds = await repo.reportIdsForArea(widget.area.name);
-    } catch (_) {}
+      final directory = BodyDirectory(await repo.getReportHeaders(), list,
+          await repo.getAllReportOrganLinks());
 
-    var dailyByType = const <String, DailyHealthRecord>{};
-    try {
-      final dailies = await repo.getAllDailyRecords(); // 时间倒序
-      final out = <String, DailyHealthRecord>{};
-      for (final d in dailies) {
-        if (areasForDailyType(d.type).contains(widget.area.name)) {
-          out.putIfAbsent(d.type, () => d);
+      var dailyByType = const <String, DailyHealthRecord>{};
+      try {
+        final dailies = await repo.getAllDailyRecords(); // 时间倒序
+        final out = <String, DailyHealthRecord>{};
+        for (final d in dailies) {
+          if (areasForDailyType(d.type).contains(widget.area.name)) {
+            out.putIfAbsent(d.type, () => d);
+          }
         }
-      }
-      dailyByType = out;
-    } catch (_) {}
+        dailyByType = out;
+      } catch (_) {}
 
-    if (mounted) {
-      setState(() {
-        _allMetrics = list;
-        _area = area;
-        _recheck = recheck;
-        _longTerm = longTerm;
-        _reportsById = reportsById;
-        _extraReportIds = extraReportIds;
-        _dailyByType = dailyByType;
-      });
+      if (mounted && repo.activeProfileId == pid) {
+        setState(() {
+          _allMetrics = list;
+          _area = area;
+          _recheck = recheck;
+          _longTerm = longTerm;
+          _reports = directory.byArea[widget.area.name] ?? const [];
+          _loading = false;
+          _failed = false;
+          _dailyByType = dailyByType;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -695,49 +543,65 @@ class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
   Widget build(BuildContext context) {
     final key = _area.keyMetric;
     final grouped = _reportCounts;
-    final ids = {...grouped.keys, ..._extraReportIds}.where(_reportsById.containsKey).toList()
-      ..sort((a,b) => (_reportsById[b]?.reportDate.millisecondsSinceEpoch ?? 0)
-        .compareTo(_reportsById[a]?.reportDate.millisecondsSinceEpoch ?? 0));
+    final empty = _reports.isEmpty &&
+        _area.metrics.isEmpty &&
+        _dailyByType.isEmpty &&
+        _longTerm.isEmpty;
     return IosLargeTitleScaffold(
       title: _area.name,
+      trailing: widget.isExample
+          ? null
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: _addForArea,
+              child: const Icon(CupertinoIcons.add, semanticLabel: '添加资料'),
+            ),
       onRefresh: _reload,
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
       children: [
-            _SummaryCard(
-              area: _area,
-              isExample: widget.isExample,
-              recheck: _recheck,
-              // 未设过 → 弹「多久后复查」；已设 → 去提醒页管理。
-              onRecheckTap:
-                  _recheck == null ? _setRecheckForArea : () => _openRecheck(key),
+        if (_loading)
+          const Center(child: CupertinoActivityIndicator())
+        else if (_failed)
+          CupertinoButton(onPressed: _reload, child: const Text('加载失败，点此重试'))
+        else ...[
+          if (empty && !widget.isExample) ...[
+            const SizedBox(height: 40),
+            Center(child: Text('还没有${_area.name}的资料')),
+            CupertinoButton(
+                onPressed: _addForArea, child: const Text('添加检查资料')),
+          ],
+          if (_reports.isNotEmpty) ...[
+            HealthSectionHeader('关联报告',
+                actionLabel: _reports.length <= 3
+                    ? null
+                    : (_showAllReports ? '收起' : '全部 ${_reports.length} 份'),
+                onAction: () =>
+                    setState(() => _showAllReports = !_showAllReports)),
+            HealthCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Column(children: [
+                for (final report
+                    in _reports.take(_showAllReports ? _reports.length : 3))
+                  _ReportSourceCard(
+                    metricCount: grouped[report.id] ?? 0,
+                    report: report,
+                    onTap: () async {
+                      await Navigator.of(context).push(CupertinoPageRoute<void>(
+                          builder: (_) =>
+                              ReportDetailPage(reportId: report.id)));
+                      if (mounted) await _reload();
+                    },
+                  ),
+              ]),
             ),
-            if (ids.isNotEmpty) ...[
-              HealthSectionHeader('关联报告',
-                actionLabel: ids.length <= 3 ? null : (_showAllReports ? '收起' : '全部 ${ids.length} 份'),
-                onAction: () => setState(() => _showAllReports = !_showAllReports)),
-              HealthCard(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: Column(children: [
-                  for (final id in ids.take(_showAllReports ? ids.length : 3))
-                    _ReportSourceCard(
-                      metricCount: grouped[id] ?? 0,
-                      report: _reportsById[id]!,
-                      onTap: () async {
-                        await Navigator.of(context).push(CupertinoPageRoute<void>(
-                          builder: (_) => ReportDetailPage(reportId: id)));
-                        if (mounted) await _reload();
-                      },
-                    ),
-                ]),
-              ),
-            ],
-            if (!widget.isExample && _longTerm.isNotEmpty) ...[
-              const HealthSectionHeader('长期关注'),
-              _LongTermCard(names: _longTerm),
-            ],
-            if (_coreMetrics.isNotEmpty) ...[
-              const HealthSectionHeader('检查指标'),
-              if (widget.isExample)
+          ],
+          if (!widget.isExample && _longTerm.isNotEmpty) ...[
+            const HealthSectionHeader('长期关注'),
+            _LongTermCard(names: _longTerm),
+          ],
+          if (_coreMetrics.isNotEmpty) ...[
+            const HealthSectionHeader('检查指标'),
+            if (widget.isExample)
               for (final m in _area.metrics) ...[
                 _EvidenceCard(metric: m),
                 const SizedBox(height: 12),
@@ -759,43 +623,48 @@ class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
                 ],
               ],
             ],
-            ],
-            if (!widget.isExample && _referenceMetrics.isNotEmpty) ...[
-              const HealthSectionHeader('其他指标'),
-              const Padding(
-                padding: EdgeInsets.only(left: 4, bottom: 8),
-                child: Text(
-                  '以下指标仅收录展示，不参与本部位判断',
-                  style: TextStyle(
-                      fontSize: 12, color: AppColors.textSecondary),
-                ),
-              ),
-              ..._groupedMetricCards(_referenceMetrics, muted: true),
-            ],
-            if (key != null || _dailyByType.isNotEmpty) ...[
-              const HealthSectionHeader('历史趋势'),
-              if (key != null)
-                _TrendEntryCard(
-                  metric: key,
-                  onTap: widget.isExample
-                      ? null
-                      : () => _openHistoryByEvidence(key),
-                ),
-              for (final d in _dailyByType.values) ...[
-                if (key != null || d != _dailyByType.values.first)
-                  const SizedBox(height: 12),
-                _DailyTrendCard(
-                  record: d,
-                  onTap: widget.isExample
-                      ? null
-                      : () => _openDailyHistory(d.type),
-                ),
-              ],
-            ],
-            const SizedBox(height: 4),
-            const _DisclaimerCard(),
           ],
+          if (!widget.isExample && _referenceMetrics.isNotEmpty) ...[
+            const HealthSectionHeader('其他指标'),
+            const Padding(
+              padding: EdgeInsets.only(left: 4, bottom: 8),
+              child: Text(
+                '以下指标仅收录展示，不参与本部位判断',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+            ),
+            ..._groupedMetricCards(_referenceMetrics, muted: true),
+          ],
+          if (key != null || _dailyByType.isNotEmpty) ...[
+            const HealthSectionHeader('历史趋势'),
+            if (key != null)
+              _TrendEntryCard(
+                metric: key,
+                onTap:
+                    widget.isExample ? null : () => _openHistoryByEvidence(key),
+              ),
+            for (final d in _dailyByType.values) ...[
+              if (key != null || d != _dailyByType.values.first)
+                const SizedBox(height: 12),
+              _DailyTrendCard(
+                record: d,
+                onTap:
+                    widget.isExample ? null : () => _openDailyHistory(d.type),
+              ),
+            ],
+          ],
+          if (_area.metrics.isNotEmpty) const _DisclaimerCard(),
+        ],
+      ],
     );
+  }
+
+  Future<void> _addForArea() async {
+    await showAddDataSheet(context,
+        contextArea: _area.name,
+        onRecheck: _recheck == null ? _setRecheckForArea : _openRecheck,
+        hasRecheck: _recheck != null);
+    refreshWhenVisible(_reload);
   }
 
   /// 把指标卡片按「指标分类」（血糖 / 电解质 / 肝功能…）分组渲染。
@@ -865,15 +734,10 @@ class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
     if (mounted) _reload();
   }
 
-  /// 查看 / 修改本部位的复查提醒：有关键指标就进它的历史页（复查设置在那里），
-  /// 否则退回到提醒页。
-  Future<void> _openRecheck(BodyAreaMetricEvidence? key) async {
-    // 复查卡片一律去「提醒」页管理（标记已复查 / 改期 / 删）。
-    // 想看指标历史曲线用下面单独的「历史趋势」卡片，两者不再撞车。
+  Future<void> _openRecheck() async {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const RemindersPage()),
     );
-    if (mounted) _reload();
   }
 
   /// 在本页就地设一条「复查 <本系统>」提醒——不跳去指标历史页（那页又是一堆复查卡片）。
@@ -911,105 +775,6 @@ class _BodySystemDetailPageState extends State<BodySystemDetailPage> {
     );
     await NotificationService.instance.requestPermission();
     await syncReminders();
-    if (mounted) _reload();
-  }
-}
-
-class _SummaryCard extends StatelessWidget {
-  final BodyAreaHealthSummary area;
-  final bool isExample;
-
-  /// 本系统已设的复查提醒（没有则 null）。
-  final Reminder? recheck;
-
-  /// 点右上角复查控件：没设过 → 弹「多久后」选择；已设 → 去提醒页管理。
-  final VoidCallback? onRecheckTap;
-
-  const _SummaryCard({
-    required this.area,
-    required this.isExample,
-    this.recheck,
-    this.onRecheckTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final latest = area.latestMeasuredAt == null
-        ? (isExample ? '示例数据' : '暂无数据')
-        : formatDate(area.latestMeasuredAt!);
-    // 只按「关键指标」措辞，别给「全部正常」的错觉（非核心项另有其他指标区）。
-    final coreCount = area.metrics.where((m) => m.counts).length;
-    final attention = coreCount == 0
-        ? (area.metrics.isEmpty ? '暂无检查指标' : '尚无关键化验指标')
-        : (area.abnormalCount == 0
-            ? '关键指标未见异常'
-            : '${area.abnormalCount} 项关键指标需关注');
-
-    // 右上角：原来是「需关注」状态色块——但用户就是点了需关注进来的，重复。
-    // 换成复查控件：未设 → 「设复查」；已设 → 「复查 M-D」。
-    final r = recheck;
-    final recheckText = (r != null && r.dueDate != null)
-        ? '复查 ${r.dueDate!.month}-${r.dueDate!.day}'
-        : '设复查';
-    final recheckPill = isExample
-        ? null
-        : IosTap(
-            onTap: onRecheckTap,
-            borderRadius: BorderRadius.circular(20),
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: AppColors.primary.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(CupertinoIcons.calendar,
-                      size: 16, color: AppColors.primary),
-                  const SizedBox(width: 4),
-                  Text(recheckText,
-                      style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.primary)),
-                ],
-              ),
-            ),
-          );
-
-    return HealthCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  area.name,
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.4,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-              if (recheckPill != null) recheckPill,
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '$attention · 最近来源 $latest',
-            style: const TextStyle(
-              fontSize: 14,
-              color: AppColors.textSecondary,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 
@@ -1031,9 +796,8 @@ class _RealMetricRow extends StatelessWidget {
     final hasRange = metric.referenceMin != null && metric.referenceMax != null;
     final dateText =
         metric.measuredAt == null ? '' : ' · ${formatDate(metric.measuredAt!)}';
-    final tag = !metric.standardized
-        ? '未标准化'
-        : (metric.advisoryOnly ? '仅供参考' : '');
+    final tag =
+        !metric.standardized ? '未标准化' : (metric.advisoryOnly ? '仅供参考' : '');
     return HealthRow(
       title: metric.name,
       subtitle: '${metric.valueText}'
@@ -1043,8 +807,8 @@ class _RealMetricRow extends StatelessWidget {
       trailing: muted
           ? Text(
               metric.status,
-              style: const TextStyle(
-                  fontSize: 13, color: AppColors.textSecondary),
+              style:
+                  const TextStyle(fontSize: 13, color: AppColors.textSecondary),
             )
           : StatusChip(
               text: metric.status,
@@ -1131,9 +895,43 @@ class _TrendEntryCard extends StatelessWidget {
 
 class _ReportSourceCard extends StatelessWidget {
   final int metricCount;
-  final MedicalReport report;
+  final ReportHeader report;
   final VoidCallback onTap;
-  const _ReportSourceCard({required this.metricCount, required this.report, required this.onTap});
+  const _ReportSourceCard(
+      {required this.metricCount, required this.report, required this.onTap});
+
+  Future<void> _openOriginal(BuildContext context) async {
+    final repo = appRepository;
+    if (repo == null) return;
+    try {
+      final item = await repo.getReportById(report.id);
+      if (!context.mounted ||
+          item == null ||
+          item.profileId != repo.activeProfileId) {
+        return;
+      }
+      final path = item.sourceImagePath;
+      if (path == null || path.isEmpty) {
+        showToast(context, '这份报告没有原件');
+        return;
+      }
+      await Navigator.of(context).push(CupertinoPageRoute<void>(
+        builder: (viewer) => OriginalReportPage(
+            path: path,
+            onShare: () async {
+              try {
+                if (!await shareReport(item) && viewer.mounted) {
+                  showToast(viewer, '没有可分享的内容');
+                }
+              } catch (_) {
+                if (viewer.mounted) showToast(viewer, '分享失败，请重试');
+              }
+            }),
+      ));
+    } catch (_) {
+      if (context.mounted) showToast(context, '无法打开原件，请重试');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1145,7 +943,13 @@ class _ReportSourceCard extends StatelessWidget {
         if (report.hospitalName.trim().isNotEmpty) report.hospitalName.trim(),
         if (metricCount > 0) '$metricCount 项指标',
       ].join(' · '),
-      trailing: const Icon(CupertinoIcons.chevron_forward, size: 15, color: CupertinoColors.systemGrey2),
+      trailing: report.hasOriginal
+          ? CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: () => _openOriginal(context),
+              child: const Text('原件', style: TextStyle(fontSize: 15)))
+          : const Icon(CupertinoIcons.chevron_forward,
+              size: 15, color: CupertinoColors.systemGrey2),
       onTap: onTap,
     );
   }

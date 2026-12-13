@@ -11,16 +11,21 @@ import 'report_import_page.dart';
 
 /// 选择资料来源后直接进入录入流程，关闭录入页后再刷新上层列表。
 Future<void> showAddDataSheet(BuildContext context,
-    {String? contextArea}) async {
+    {String? contextArea,
+    Future<void> Function()? onRecheck,
+    bool hasRecheck = false}) async {
   final area = contextArea?.trim();
-  final page = await showModalBottomSheet<Widget>(
+  final action = await showModalBottomSheet<Future<void> Function()>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
     backgroundColor: AppColors.background,
     builder: (sheet) {
-      void open(Widget page) => Navigator.pop(sheet, page);
+      void open(Widget page) => Navigator.pop(sheet, () async {
+            await Navigator.of(context)
+                .push(CupertinoPageRoute<void>(builder: (_) => page));
+          });
       return SafeArea(
           top: false,
           child: SingleChildScrollView(
@@ -55,12 +60,16 @@ Future<void> showAddDataSheet(BuildContext context,
                 ArchiveRow(CupertinoIcons.heart, '日常记录',
                     () => open(const DailyHealthEntryPage()),
                     color: CupertinoColors.systemPink),
+                if (onRecheck != null)
+                  ArchiveRow(
+                      CupertinoIcons.calendar,
+                      hasRecheck ? '管理复查提醒' : '设置复查提醒',
+                      () => Navigator.pop(sheet, onRecheck),
+                      color: CupertinoColors.systemGrey),
               ]),
             ]),
           ));
     },
   );
-  if (page != null && context.mounted) {
-    await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => page));
-  }
+  if (action != null && context.mounted) await action();
 }
