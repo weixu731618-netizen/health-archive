@@ -76,7 +76,7 @@ class _HomePageState extends State<HomePage> {
       await repo.syncNotificationsFromReminders();
 
       final metrics = await repo.getAllMetrics();
-      final reports = await repo.getAllReports();
+      final reports = await repo.getReportStats();
       final reminders = await repo.getActiveReminders();
       final unread = await repo.actionableUnreadCount();
       // 「待跟进」= 能清空的收件箱：某器官被点进详情页看过后，它的旧信号收起，
@@ -130,14 +130,7 @@ class _HomePageState extends State<HomePage> {
       ];
 
       // —— 备份提醒判定 ——
-      final dbEmpty = reports.isEmpty && metrics.isEmpty;
-      DateTime? newestReportCreatedAt;
-      for (final r in reports) {
-        if (newestReportCreatedAt == null ||
-            r.createdAt.isAfter(newestReportCreatedAt)) {
-          newestReportCreatedAt = r.createdAt;
-        }
-      }
+      final dbEmpty = reports.count == 0 && metrics.isEmpty;
       bool restoreHintDismissed = false;
       DateTime? nudgeAckAt;
       try {
@@ -149,8 +142,8 @@ class _HomePageState extends State<HomePage> {
       } catch (_) {}
       final lastBackupAt = await localBackupService.getLastBackupAt();
       final showNudge = shouldShowBackupNudge(
-        reportCount: reports.length,
-        newestReportCreatedAt: newestReportCreatedAt,
+        reportCount: reports.count,
+        newestReportCreatedAt: reports.newest,
         lastBackupAt: lastBackupAt,
         nudgeAckAt: nudgeAckAt,
       );

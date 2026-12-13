@@ -571,6 +571,18 @@ class HealthRepository {
     return q.get();
   }
 
+  /// 首页备份提示只需要数量和最近入库时间，无需加载报告正文。
+  Future<({int count, DateTime? newest})> getReportStats() async {
+    final reports = _db.medicalReports;
+    final count = reports.id.count();
+    final newest = reports.createdAt.max();
+    final row = await (_db.selectOnly(reports)
+          ..addColumns([count, newest])
+          ..where(reports.profileId.equals(_activeProfileId)))
+        .getSingle();
+    return (count: row.read(count)!, newest: row.read(newest));
+  }
+
   /// 按 id 查询一份报告
   Future<MedicalReport?> getReportById(int id) {
     final q = _db.select(_db.medicalReports)..where((t) => t.id.equals(id));
@@ -1086,39 +1098,55 @@ class HealthRepository {
 
   /// 对所有档案重算随访提醒（家庭模式）。幂等：新增缺的、更新到期日、撤掉不再成立的；
   /// 已「打勾」的项若新周期又到期则自动重新变回待办。
-  Future<void> regenerateFollowUpsForAllProfiles({DateTime? now}) async {
-    final ts = now ?? DateTime.now();
+  Future<void> regenerateFollowUpsForAllProfiles({DateTime? now}) {
+    // 启动和首页可能同时触发，读取已有排期和写入新排期必须串行。
+    return _db.transaction(() => _regenerateFollowUps(now ?? DateTime.now()));
+  }
+
+  Future<void> _regenerateFollowUps(DateTime ts) async {
     final persons = await getAllPersonProfiles();
     for (final p in persons) {
       final diseases = await (_db.select(_db.diseases)
             ..where((t) =>
                 t.profileId.equals(p.id) & t.conditionCode.isNotNull()))
           .get();
+      final existing = await (_db.select(_db.reminders)
+            ..where((t) =>
+                t.profileId.equals(p.id) & t.kind.equals('followup')))
+          .get();
+
+      // 无慢病时无需扫描指标和日常记录，仍需撤掉遗留随访。
+      if (diseases.isEmpty) {
+        if (existing.isNotEmpty) {
+          await (_db.delete(_db.reminders)
+                ..where((t) =>
+                    t.profileId.equals(p.id) & t.kind.equals('followup')))
+              .go();
+        }
+        continue;
+      }
       final metrics = await (_db.select(_db.healthMetrics)
             ..where((t) => t.profileId.equals(p.id)))
           .get();
       final daily = await (_db.select(_db.dailyHealthRecords)
             ..where((t) => t.profileId.equals(p.id)))
           .get();
-      final existing = await (_db.select(_db.reminders)
-            ..where((t) =>
-                t.profileId.equals(p.id) & t.kind.equals('followup')))
-          .get();
-
       // 历史遗留去重：同一 key 有多条随访提醒（早期版本重复排期留下的，
       // 如「眼底检查」×2）——保留一条（优先有 completedAt 的、否则最早 id），
       // 其余删掉。否则首页 / 提醒页会重复显示。
       {
         final byKeyDedup = <String, Reminder>{};
-        final dupIds = <int>[];
+        final dupIds = <int>{};
         for (final r in existing) {
           final key = '${r.conditionCode ?? ''}|${r.followUpKey ?? ''}';
           final kept = byKeyDedup[key];
           if (kept == null) {
             byKeyDedup[key] = r;
           } else {
-            final keepR = (r.completedAt != null && kept.completedAt == null)
-                ? r
+            final preferCompleted =
+                (r.completedAt != null) != (kept.completedAt != null);
+            final keepR = preferCompleted
+                ? (r.completedAt != null ? r : kept)
                 : (kept.id <= r.id ? kept : r);
             final dropR = identical(keepR, kept) ? r : kept;
             byKeyDedup[key] = keepR;
@@ -1133,8 +1161,10 @@ class HealthRepository {
       }
 
       final lastCompleted = <String, DateTime>{};
+      final existingDue = <String, DateTime>{};
       for (final r in existing) {
         final key = '${r.conditionCode ?? ''}|${r.followUpKey ?? ''}';
+        if (r.dueDate != null) existingDue[key] = r.dueDate!;
         if (r.completedAt != null) lastCompleted[key] = r.completedAt!;
       }
 
@@ -1143,6 +1173,7 @@ class HealthRepository {
         metrics: metrics,
         daily: daily,
         lastCompletedByKey: lastCompleted,
+        existingDueByKey: existingDue,
         now: ts,
       );
       final byKey = {
@@ -1180,6 +1211,12 @@ class HealthRepository {
         // 已打勾但新周期又到期（计划日期已到）→ 重新变回待办。
         final reopen = cur.completedAt != null &&
             !x.dueDate.isAfter(ts.add(const Duration(days: 7)));
+        if (!reopen &&
+            cur.title == x.title &&
+            cur.detail == x.detail &&
+            cur.dueDate == x.dueDate) {
+          continue;
+        }
         await (_db.update(_db.reminders)..where((t) => t.id.equals(cur.id)))
             .write(RemindersCompanion(
           title: Value(x.title),
@@ -1317,14 +1354,20 @@ class HealthRepository {
     return q.get();
   }
 
-  Future<int> unreadNotificationCount() async {
-    final rows = await (_db.select(_db.notifications)
-          ..where((t) =>
-              t.profileId.equals(_activeProfileId) &
-              t.readAt.isNull() &
-              t.deliveredAt.isNotNull()))
-        .get();
-    return rows.length;
+  Future<int> unreadNotificationCount() => _countUnread();
+
+  Future<int> _countUnread({bool actionableOnly = false}) async {
+    final n = _db.notifications;
+    final count = n.id.count();
+    final query = _db.selectOnly(n)
+      ..addColumns([count])
+      ..where(n.profileId.equals(_activeProfileId) &
+          n.readAt.isNull() &
+          n.deliveredAt.isNotNull());
+    if (actionableOnly) {
+      query.where(n.category.isIn(actionableNotificationCategories));
+    }
+    return (await query.getSingle()).read(count)!;
   }
 
   /// 只有「真正需要用户处理」的通知类别才计入首页红色 badge：
@@ -1339,17 +1382,7 @@ class HealthRepository {
     'upload_failed',
   };
 
-  Future<int> actionableUnreadCount() async {
-    final rows = await (_db.select(_db.notifications)
-          ..where((t) =>
-              t.profileId.equals(_activeProfileId) &
-              t.readAt.isNull() &
-              t.deliveredAt.isNotNull()))
-        .get();
-    return rows
-        .where((n) => actionableNotificationCategories.contains(n.category))
-        .length;
-  }
+  Future<int> actionableUnreadCount() => _countUnread(actionableOnly: true);
 
   Future<int> insertNotification({
     int? profileId,
@@ -1403,57 +1436,59 @@ class HealthRepository {
         .go();
   }
 
-  /// 幂等：把「当前档案未完成的提醒」落成 notifications 行——
-  /// 复查提醒各 1 行（到期日 09:00），服药提醒补齐「今天」各时间点 1 行；
-  /// 再把已过计划时间但未标记送达的行标记为已送达。返回本次新建条数。
-  Future<int> syncNotificationsFromReminders({DateTime? now}) async {
+  /// 同一档案、提醒和计划时间只记账一次。服药由系统通知处理。
+  Future<int> syncNotificationsFromReminders({DateTime? now}) {
+    // 在第一个 await 前固定档案，避免切换成员时把通知写给其他人。
+    final pid = _activeProfileId;
     final ref = now ?? DateTime.now();
-    final reminders = await getActiveReminders();
+    return _db.transaction(() async {
+      final reminders = await (_db.select(_db.reminders)
+            ..where((t) =>
+                t.profileId.equals(pid) &
+                t.enabled.equals(true) &
+                t.completedAt.isNull() &
+                t.dueDate.isNotNull() &
+                t.kind.isIn(['recheck', 'followup'])))
+          .get();
+      final n = _db.notifications;
+      await (_db.delete(n)
+            ..where((t) =>
+                t.profileId.equals(pid) & t.category.equals('medication')))
+          .go();
 
-    // 服药提醒到点靠 iOS 系统本地通知（NotificationService.zonedSchedule），
-    // 不再往 App 内「通知中心」记账——每天每时间点一条会把复查通知淹没，且
-    // 到点提醒本身无可「处理」的内容。清掉历史遗留的服药通知行。
-    await (_db.delete(_db.notifications)
-          ..where((t) =>
-              t.profileId.equals(_activeProfileId) &
-              t.category.equals('medication')))
-        .go();
-
-    final existing = await getNotifications(limit: 1000);
-    var inserted = 0;
-
-    bool has(int reminderId, DateTime when) => existing.any((n) =>
-        n.reminderId == reminderId && n.scheduledFor.isAtSameMomentAs(when));
-
-    for (final r in reminders) {
-      if (!r.enabled) continue;
-      if ((r.kind == 'recheck' || r.kind == 'followup') &&
-          r.dueDate != null &&
-          r.completedAt == null) {
-        final when =
-            DateTime(r.dueDate!.year, r.dueDate!.month, r.dueDate!.day, 9);
-        if (!has(r.id, when)) {
-          await insertNotification(
-            reminderId: r.id,
-            category: 'recheck',
-            title: r.title,
-            body: r.detail,
-            scheduledFor: when,
-            deliveredAt: when.isBefore(ref) ? when : null,
-          );
-          inserted++;
-        }
+      // 去重不受通知列表分页限制，只读取关联键。
+      final rows = await (_db.selectOnly(n)
+            ..addColumns([n.reminderId, n.scheduledFor])
+            ..where(n.profileId.equals(pid) & n.reminderId.isNotNull()))
+          .get();
+      final existing = {
+        for (final row in rows)
+          (row.read(n.reminderId)!, row.read(n.scheduledFor)!.millisecondsSinceEpoch),
+      };
+      var inserted = 0;
+      for (final r in reminders) {
+        final due = r.dueDate!;
+        final when = DateTime(due.year, due.month, due.day, 9);
+        if (existing.contains((r.id, when.millisecondsSinceEpoch))) continue;
+        await insertNotification(
+          profileId: pid,
+          reminderId: r.id,
+          category: 'recheck',
+          title: r.title,
+          body: r.detail,
+          scheduledFor: when,
+          deliveredAt: when.isBefore(ref) ? when : null,
+        );
+        inserted++;
       }
-    }
-
-    // 已过计划时间但没标送达的，补上送达时间（本地通知已弹过）。
-    for (final n in existing) {
-      if (n.deliveredAt == null && n.scheduledFor.isBefore(ref)) {
-        await (_db.update(_db.notifications)..where((t) => t.id.equals(n.id)))
-            .write(NotificationsCompanion(deliveredAt: Value(n.scheduledFor)));
-      }
-    }
-    return inserted;
+      await (_db.update(n)
+            ..where((t) =>
+                t.profileId.equals(pid) &
+                t.deliveredAt.isNull() &
+                t.scheduledFor.isSmallerThanValue(ref)))
+          .write(NotificationsCompanion.custom(deliveredAt: n.scheduledFor));
+      return inserted;
+    });
   }
 
   /// 备份恢复用：按快照字段重建一条提醒（profileId 沿用备份里的原值）。
