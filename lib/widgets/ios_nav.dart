@@ -3,6 +3,14 @@ import 'package:flutter/material.dart' show Scaffold;
 
 import '../main.dart';
 
+CupertinoNavigationBar archiveNavigationBar(String title, {Widget? trailing}) =>
+    CupertinoNavigationBar(
+      middle: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: trailing,
+      backgroundColor: AppColors.background,
+      border: null,
+    );
+
 /// iOS 大标题页脚手架：顶部 [CupertinoSliverNavigationBar]（下滑时收缩成居中小标题，
 /// 带发丝线 + 毛玻璃），正文以 slivers 传入。取代 Material 的 `Scaffold` + `AppBar`。
 ///
@@ -30,13 +38,18 @@ class IosLargeTitleScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 一级页保留大标题，推入的详情页用紧凑导航，给正文留出空间。
+    final compact = ModalRoute.of(context)?.isFirst == false;
     final scroll = CustomScrollView(
+      physics:
+          const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
       slivers: [
-        CupertinoSliverNavigationBar(
-          largeTitle: Text(title),
-          trailing: trailing,
-          backgroundColor: AppColors.background.withValues(alpha: 0.85),
-        ),
+        if (!compact)
+          CupertinoSliverNavigationBar(
+            largeTitle: Text(title),
+            trailing: trailing,
+            backgroundColor: AppColors.background.withValues(alpha: 0.85),
+          ),
         if (onRefresh != null)
           CupertinoSliverRefreshControl(onRefresh: onRefresh),
         SliverPadding(
@@ -49,7 +62,8 @@ class IosLargeTitleScaffold extends StatelessWidget {
     // ScaffoldMessenger），导航栏本身是 Cupertino 的大标题 sliver。
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: scroll,
+      appBar: compact ? archiveNavigationBar(title, trailing: trailing) : null,
+      body: SafeArea(top: false, child: scroll),
       bottomNavigationBar: bottomBar,
     );
   }

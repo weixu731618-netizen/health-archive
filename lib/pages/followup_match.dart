@@ -21,7 +21,7 @@ Future<bool> offerFollowUpLink(
 
   List<Reminder> reminders;
   try {
-    reminders = await repo.getActiveReminders();
+    reminders = (await repo.getActiveReminders()).where((r) => r.enabled).toList();
   } catch (_) {
     return false;
   }

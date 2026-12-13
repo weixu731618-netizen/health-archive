@@ -56,10 +56,6 @@ Future<void> syncReminders() async {
     await repo.purgeCompletedReminders(); // 已完成满 20 天的自动清掉
   } catch (_) {}
   try {
-    // 慢病升级 步骤4：按随访模板重算自动复查提醒（全档案）。
-    await repo.regenerateFollowUpsForAllProfiles();
-  } catch (_) {}
-  try {
     await repo.syncNotificationsFromReminders();
   } catch (_) {}
   try {
@@ -88,7 +84,7 @@ abstract final class AppColors {
   static const Color primary = Color(0xFF00796B);
 
   /// 页面背景：浅灰白
-  static const Color background = Color(0xFFF6F7F9);
+  static const Color background = Color(0xFFF2F2F7);
 
   static const Color textPrimary = Color(0xFF1C2733);
   static const Color textSecondary = Color(0xFF6B7785);
@@ -140,7 +136,6 @@ Future<void> main() async {
     appRepository = null;
   }
   // B2：本地系统通知 + 远程推送骨架。都不阻塞启动（内部 try/catch）。
-  unawaited(NotificationService.instance.init());
   unawaited(PushService.instance.init());
   unawaited(syncReminders());
   // V0.5 云端备份/匿名账号在 v1 精简版暂不启用（UI 入口已隐藏，见 profile_page.dart），
@@ -214,16 +209,20 @@ class _HealthArchiveAppState extends State<HealthArchiveApp>
   ThemeData _buildTheme() {
     return ThemeData(
       useMaterial3: true,
+      cupertinoOverrideTheme: const CupertinoThemeData(primaryColor: AppColors.primary),
+      splashFactory: NoSplash.splashFactory,
       colorScheme: ColorScheme.fromSeed(seedColor: AppColors.primary),
       scaffoldBackgroundColor: AppColors.background,
       appBarTheme: const AppBarTheme(
         backgroundColor: AppColors.background,
         elevation: 0,
         scrolledUnderElevation: 0,
-        centerTitle: false,
+        centerTitle: true,
+        toolbarHeight: 48,
+        iconTheme: IconThemeData(color: AppColors.primary),
         titleTextStyle: TextStyle(
           color: AppColors.textPrimary,
-          fontSize: 20,
+          fontSize: 17,
           fontWeight: FontWeight.w600,
         ),
       ),
@@ -233,7 +232,6 @@ class _HealthArchiveAppState extends State<HealthArchiveApp>
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(16)),
-          side: BorderSide(color: Color(0xFFE6EAED)),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(

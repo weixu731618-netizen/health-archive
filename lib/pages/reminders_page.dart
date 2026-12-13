@@ -12,9 +12,9 @@ import '../services/notification_service.dart';
 import '../utils/format.dart';
 import '../utils/reminder_schedule.dart';
 
-/// B2 / §2-15：提醒管理页。「我的 → 提醒」进入。
+/// B2 / §2-15：提醒管理页。「健康资料 → 提醒管理」进入。
 /// 只管理当前档案的复查提醒 + 服药提醒（新建 / 开关 / 删除 / 标记已复查）。
-/// 实际产生的通知历史在首页铃铛的「通知中心」，两者分开、不混在一页。
+/// 实际产生的通知历史在健康资料的「通知中心」，两者分开、不混在一页。
 class RemindersPage extends StatefulWidget {
   const RemindersPage({super.key});
 
@@ -39,10 +39,6 @@ class _RemindersPageState extends State<RemindersPage> {
       setState(() => _loading = false);
       return;
     }
-    // 慢病升级 步骤4：进页面先按随访模板重算一遍自动复查提醒。
-    try {
-      await repo.regenerateFollowUpsForAllProfiles();
-    } catch (_) {}
     // 提醒有增删改后同步通知表，让「通知中心」拿到最新数据。
     await repo.syncNotificationsFromReminders();
     final reminders = await repo.getActiveReminders(includeCompleted: true);
@@ -58,6 +54,7 @@ class _RemindersPageState extends State<RemindersPage> {
     final repo = appRepository;
     if (repo == null || _busy) return;
     setState(() => _busy = true);
+    if (enabled) await NotificationService.instance.requestPermission();
     await repo.setReminderEnabled(r.id, enabled);
     await syncReminders();
     await _load();
@@ -140,7 +137,7 @@ class _RemindersPageState extends State<RemindersPage> {
                 ],
                 const HealthSectionHeader('复查提醒'),
                 if (rechecks.isEmpty)
-                  const _EmptyHint('异常指标可在「指标历史」页设置复查提醒')
+                  const _EmptyHint('暂无复查提醒')
                 else
                   HealthCard(
                     padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),

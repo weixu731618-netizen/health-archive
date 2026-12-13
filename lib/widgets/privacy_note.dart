@@ -25,7 +25,7 @@ class PrivacyNote extends StatelessWidget {
           SizedBox(width: 8),
           Expanded(
             child: Text(
-              '资料仅用于建立你的健康档案，默认保存在本机，可随时查看、删除和导出。',
+              '自动识别会将资料发送至服务器。确认保存后，档案默认存放在本机。',
               style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
             ),
           ),

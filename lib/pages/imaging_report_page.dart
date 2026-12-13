@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../main.dart';
+import '../services/notification_service.dart';
 import '../widgets/toast.dart';
 import '../widgets/health_ui.dart';
 import '../widgets/ios_button.dart';
@@ -280,6 +281,7 @@ class _ImagingReportPageState extends State<ImagingReportPage> {
           dueDate: due,
           recommendedDate: due,
         );
+        await NotificationService.instance.requestPermission();
         await syncReminders();
       }
 

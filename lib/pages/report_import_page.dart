@@ -1,15 +1,21 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import '../widgets/ios_nav.dart';
 
 import '../main.dart';
 import '../widgets/health_ui.dart';
 import '../widgets/ios_button.dart';
 import '../models/body_area_health.dart';
 import '../utils/image_storage.dart';
+import '../utils/pdf_support.dart';
+import '../widgets/archive_group.dart';
+
 import '../widgets/current_profile_badge.dart';
 import '../widgets/error_note.dart';
 import '../widgets/privacy_note.dart';
 import 'report_recognition_flow.dart';
+
+enum ImportSource { gallery, file }
 
 /// 报告导入页（上传）：选择化验单图片或 PDF -> 识别（走共享 [startReportRecognitionFlow]）。
 class ReportImportPage extends StatefulWidget {
@@ -17,7 +23,8 @@ class ReportImportPage extends StatefulWidget {
   /// 「建议关联部位」默认带上。
   final String? initialArea;
 
-  const ReportImportPage({super.key, this.initialArea});
+  final ImportSource? source;
+  const ReportImportPage({super.key, this.initialArea, this.source});
 
   @override
   State<ReportImportPage> createState() => _ReportImportPageState();
@@ -29,24 +36,59 @@ class _ReportImportPageState extends State<ReportImportPage> {
   PickedReportImage? get _image => _pages.isEmpty ? null : _pages.first;
   String? _error;
 
+  bool _picking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final source = widget.source;
+    if (source != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _pick(
+            source == ImportSource.gallery
+                ? () async => [await pickReportImageFromGallery()]
+                : pickLabReportPages,
+            closeOnCancel: true);
+      });
+    }
+  }
+
   Future<void> _pickFromGallery() =>
       _pick(() async => [await pickReportImageFromGallery()]);
   Future<void> _pickFromFile() => _pick(pickLabReportPages);
 
-  Future<void> _pick(
-      Future<List<PickedReportImage>> Function() picker) async {
-    setState(() => _error = null);
+  Future<void> _pick(Future<List<PickedReportImage>> Function() picker,
+      {bool closeOnCancel = false}) async {
+    if (_picking || _recognizing) return;
+    setState(() {
+      _error = null;
+      _picking = true;
+    });
+    void cancel() {
+      if (mounted &&
+          closeOnCancel &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).maybePop();
+      }
+    }
+
     try {
       final picked = await picker();
       if (mounted) setState(() => _pages = picked);
     } on PickCancelled {
-      // 用户取消，什么都不做
+      cancel();
     } on StateError catch (e) {
       // 「未选择图片 / 未选择文件」是取消，不是错误 —— 静默。
-      if (e.message.contains('未选择')) return;
+      if (e.message.contains('未选择')) {
+        cancel();
+        return;
+      }
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) setState(() => _error = '无法读取该文件，请重新选择');
+    } finally {
+      if (mounted) setState(() => _picking = false);
     }
   }
 
@@ -67,100 +109,59 @@ class _ReportImportPageState extends State<ReportImportPage> {
   Widget build(BuildContext context) {
     final area = widget.initialArea;
     return Scaffold(
-      appBar: AppBar(title: const Text('导入报告')),
+      appBar: archiveNavigationBar('导入资料'),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
           const CurrentProfileBadge(),
-          const Padding(
-            padding: EdgeInsets.only(bottom: 12),
-            child: Text(
-              '选择一张报告图片或 PDF —— 化验单、影像、病历、处方都可以。系统自动识别：'
-              '有检查指标的进逐项核对，没有指标的（影像/病历等）存成图文报告（PDF 只识别第一页）。',
-              style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
-            ),
-          ),
           if (area != null && coreBodyAreaOrder.contains(area))
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text('将关联到：$area',
-                  style: const TextStyle(
-                      fontSize: 13, color: AppColors.textSecondary)),
-            ),
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text('关联部位：$area')),
+          if (_image != null) ...[
+            HealthCard(
+                child: Column(children: [
+              Image.memory(_image!.bytes, height: 230, fit: BoxFit.contain),
+              const SizedBox(height: 8),
+              Text(
+                  _image!.isPdf
+                      ? 'PDF · 待识别 ${_pages.length} 页'
+                      : _image!.fileName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center),
+            ])),
+            const SizedBox(height: 16),
+          ],
+          if (_picking)
+            const Center(child: CupertinoActivityIndicator())
+          else
+            ArchiveGroup(rows: [
+              ArchiveRow(CupertinoIcons.photo, '从相册选择',
+                  _recognizing ? null : _pickFromGallery,
+                  color: CupertinoColors.systemBlue),
+              ArchiveRow(CupertinoIcons.folder, '从文件选择',
+                  _recognizing ? null : _pickFromFile,
+                  color: CupertinoColors.systemIndigo),
+            ]),
+          const Padding(
+              padding: EdgeInsets.fromLTRB(6, 10, 6, 16),
+              child: Text('支持图片和 PDF。PDF 最多识别前 $kPdfMaxPages 页。',
+                  style:
+                      TextStyle(fontSize: 13, color: AppColors.textSecondary))),
           const PrivacyNote(),
-          // 图片预览区域
-          HealthCard(
-            child: _image == null
-                  ? Column(
-                      children: [
-                        const Icon(CupertinoIcons.photo,
-                            size: 56, color: AppColors.textSecondary),
-                        const SizedBox(height: 8),
-                        const Text('从相册选截图，或从文件选 PDF',
-                            style: TextStyle(
-                                fontSize: 14, color: AppColors.textSecondary)),
-                        const SizedBox(height: 12),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            IosButton.tinted('相册',
-                                icon: CupertinoIcons.photo_on_rectangle,
-                                onPressed: _pickFromGallery),
-                            const SizedBox(width: 10),
-                            IosButton.tinted('PDF / 文件',
-                                icon: CupertinoIcons.folder,
-                                onPressed: _pickFromFile),
-                          ],
-                        ),
-                      ],
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Image.memory(
-                            _image!.bytes,
-                            height: 260,
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          _pages.length > 1
-                              ? '${_image!.fileName}（共 ${_pages.length} 页）'
-                              : _image!.fileName,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              fontSize: 13, color: AppColors.textSecondary),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            IosButton.tinted('相册',
-                                icon: CupertinoIcons.photo_on_rectangle,
-                                onPressed: _pickFromGallery),
-                            const SizedBox(width: 10),
-                            IosButton.tinted('PDF / 文件',
-                                icon: CupertinoIcons.folder,
-                                onPressed: _pickFromFile),
-                          ],
-                        ),
-                      ],
-                    ),
-          ),
           if (_error != null) ...[
             const SizedBox(height: 12),
             // 这条路只处理图片/PDF，手工录入在这里没意义（PDF 没法手录），只展示错误。
             ErrorNote(message: _error!),
           ],
           const SizedBox(height: 20),
-          IosButton.filled(
-            '识别报告',
-            onPressed: _image == null || _recognizing ? null : _recognize,
-            expand: true,
-          ),
+          if (_image != null && !_picking)
+            IosButton.filled(
+              '识别报告',
+              onPressed: _image == null || _recognizing ? null : _recognize,
+              expand: true,
+            ),
         ],
       ),
     );

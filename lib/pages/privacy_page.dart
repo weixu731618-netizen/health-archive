@@ -217,30 +217,30 @@ class _PrivacyPageState extends State<PrivacyPage> {
               padding: EdgeInsets.fromLTRB(4, 4, 4, 10)),
           _actionCard(
             icon: CupertinoIcons.archivebox,
-            title: '完整备份并分享',
-            subtitle: '打包全部数据 + 报告原图（可设密码），存到微信 / 网盘等；不需要自己部署服务器',
+            title: '导出完整备份',
+            subtitle: '包含全部档案和报告原件，可设置密码。',
             onTap: _busy ? null : _exportAndShare,
           ),
           const SizedBox(height: 12),
           _actionCard(
             icon: CupertinoIcons.arrow_counterclockwise,
             title: '从备份文件恢复',
-            subtitle: '选一个之前导出的备份文件，会覆盖当前设备上的全部健康数据',
+            subtitle: '恢复将覆盖本机全部健康数据。',
             danger: true,
             onTap: _busy ? null : _restoreFromFile,
           ),
           const HealthSectionHeader('其它'),
           _actionCard(
             icon: CupertinoIcons.square_arrow_up,
-            title: '导出健康数据（纯文本）',
-            subtitle: 'JSON，含指标 / 日常记录 / 报告 / 疾病史 / 用药，不含报告原图',
+            title: '导出数据（JSON）',
+            subtitle: '仅导出文字和数值，不含原件。',
             onTap: _busy ? null : _export,
           ),
           const SizedBox(height: 12),
           _actionCard(
             icon: CupertinoIcons.arrow_2_squarepath,
-            title: '匹配记录',
-            subtitle: 'App 学到的「报告项目名 → 标准指标」对应关系，可查看 / 删除 / 重新匹配',
+            title: '指标匹配',
+            subtitle: '查看或更正报告项目对应的标准指标。',
             onTap: _busy
                 ? null
                 : () => Navigator.of(context).push(MaterialPageRoute(
@@ -250,7 +250,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
           _actionCard(
             icon: CupertinoIcons.delete,
             title: '删除全部健康数据',
-            subtitle: '删除本机全部报告 / 指标 / 记录 / 疾病史 / 用药 / 原图，无法恢复',
+            subtitle: '包括所有家庭成员的记录和原件，无法撤销。',
             danger: true,
             onTap: _busy ? null : _deleteAll,
           ),
@@ -266,9 +266,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
           const Padding(
             padding: EdgeInsets.fromLTRB(4, 20, 4, 4),
             child: Text(
-              '关于识别：你在「上传报告 / 拍摄检查报告」中选择的图片，仅用于识别其中的检查指标。'
-              '负责识别的 OCR/DeepSeek 服务运行在你的 FastAPI 后端，识别后 App 会先让你在确认页逐项核对，'
-              '只有你点击「确认并保存」后，这些指标才写入本地健康档案。',
+              '自动识别会将资料发送至服务器，通过 OCR 和 DeepSeek 提取信息。核对后再保存到本机。',
               style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
             ),
           ),

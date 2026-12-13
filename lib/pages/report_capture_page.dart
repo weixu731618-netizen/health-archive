@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import '../widgets/ios_nav.dart';
 import 'package:flutter/services.dart' show PlatformException;
 
 import '../main.dart';
@@ -80,7 +81,7 @@ class _ReportCapturePageState extends State<ReportCapturePage> {
   Widget build(BuildContext context) {
     final area = widget.initialArea;
     return Scaffold(
-      appBar: AppBar(title: const Text('拍报告')),
+      appBar: archiveNavigationBar('拍照建档'),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [

@@ -3,11 +3,7 @@ import 'package:flutter/cupertino.dart';
 import '../main.dart';
 import 'ios_tap.dart';
 
-/// 现代 iOS（Health / Fitness / 天气 风）的视觉语言：
-/// 白色圆角卡片、足量留白、极轻阴影、无发丝分隔线，整卡可点。
-/// 用来取代旧式「inset 列表 + 每行 chevron + 发丝线」的设置页风格。
-
-/// 卡片：白底、大圆角、内边距足、极轻阴影，无描边。
+/// 分组内容共用白色底板。
 class HealthCard extends StatelessWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -29,21 +25,14 @@ class HealthCard extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: CupertinoColors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0F000000),
-            blurRadius: 14,
-            offset: Offset(0, 3),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(14),
       ),
       child: child,
     );
     if (onTap == null) return card;
     return IosTap(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(14),
       child: card,
     );
   }
@@ -61,7 +50,7 @@ class HealthSectionHeader extends StatelessWidget {
     super.key,
     this.actionLabel,
     this.onAction,
-    this.padding = const EdgeInsets.fromLTRB(4, 28, 4, 10),
+    this.padding = const EdgeInsets.fromLTRB(4, 22, 4, 8),
   });
 
   @override
@@ -75,7 +64,7 @@ class HealthSectionHeader extends StatelessWidget {
             child: Text(
               title,
               style: const TextStyle(
-                fontSize: 22,
+                fontSize: 18,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.3,
                 color: AppColors.textPrimary,

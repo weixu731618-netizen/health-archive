@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../data/app_database.dart';
 import '../main.dart';
+import '../services/notification_service.dart';
 import '../widgets/toast.dart';
 import '../widgets/health_ui.dart';
 import '../widgets/ios_button.dart';
@@ -359,6 +360,7 @@ class _ReportResultPageState extends State<ReportResultPage> {
         sourceType: 'report',
         areaName: areaName,
       );
+      await NotificationService.instance.requestPermission();
       await syncReminders();
       AnalyticsEvents.followupCreatedFromResult();
       if (mounted) setState(() => _recheckSet = true);

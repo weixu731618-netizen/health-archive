@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../data/app_database.dart';
 import '../data/health_repository.dart';
 import '../main.dart';
+import 'archive_group.dart';
 import '../pages/about_page.dart';
 import '../pages/family_members_page.dart';
 import '../pages/health_records_page.dart';
@@ -71,6 +72,8 @@ class _ProfileSwitcherState extends State<ProfileSwitcher> {
     final result = await showModalBottomSheet<_MenuPick>(
       context: context,
       showDragHandle: true,
+      backgroundColor: AppColors.background,
+      useSafeArea: true,
       isScrollControlled: true, // 允许弹层高过默认的一半
       builder: (_) => _ProfileMenuSheet(people: _people, activeId: activeId),
     );
@@ -110,8 +113,7 @@ class _ProfileSwitcherState extends State<ProfileSwitcher> {
                 children: [
                   CircleAvatar(
                     radius: 12,
-                    backgroundColor:
-                        AppColors.primary.withValues(alpha: 0.14),
+                    backgroundColor: AppColors.primary.withValues(alpha: 0.14),
                     child: Text(
                       name.isNotEmpty ? name.characters.first : '我',
                       style: const TextStyle(
@@ -157,96 +159,45 @@ class _ProfileMenuSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final multi = people.length > 1;
-    // 拉高到屏幕 80%，不再是默认的半屏；内容不足时靠 minHeight 撑起，可下滑关闭。
-    final minH = MediaQuery.of(context).size.height * 0.8;
+    void pick(_PickKind kind) => Navigator.pop(context, _MenuPick(kind));
     return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: minH),
+        top: false,
         child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 10),
-              child: Text('账户',
-                  style:
-                      TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-            ),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (multi) ...[
-              const Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 20, 6),
-                child: Text('当前档案',
-                    style: TextStyle(
-                        fontSize: 13, color: AppColors.textSecondary)),
-              ),
-              for (final p in people)
-                ListTile(
-                  title: Text(p.displayName,
-                      style: const TextStyle(fontSize: 16)),
-                  trailing: p.id == activeId
-                      ? const Icon(CupertinoIcons.check_mark, color: AppColors.primary)
-                      : null,
-                  onTap: () => Navigator.pop(
-                      context, _MenuPick(_PickKind.profile, profileId: p.id)),
-                ),
-              const Divider(height: 1),
-              const SizedBox(height: 4),
+              ArchiveGroup(rows: [
+                for (final p in people)
+                  ArchiveRow(
+                      CupertinoIcons.person,
+                      p.displayName,
+                      () => Navigator.pop(context,
+                          _MenuPick(_PickKind.profile, profileId: p.id)),
+                      value: p.id == activeId ? '当前档案' : null),
+              ]),
+              const SizedBox(height: 16),
             ],
-            _ActionTile(
-              icon: CupertinoIcons.folder,
-              label: '健康资料',
-              onTap: () =>
-                  Navigator.pop(context, const _MenuPick(_PickKind.records)),
-            ),
-            _ActionTile(
-              icon: CupertinoIcons.person_2,
-              label: '家庭成员',
-              onTap: () =>
-                  Navigator.pop(context, const _MenuPick(_PickKind.family)),
-            ),
-            _ActionTile(
-              icon: CupertinoIcons.shield,
-              label: '数据与隐私',
-              onTap: () =>
-                  Navigator.pop(context, const _MenuPick(_PickKind.privacy)),
-            ),
-            _ActionTile(
-              icon: CupertinoIcons.question_circle,
-              label: '使用帮助',
-              onTap: () =>
-                  Navigator.pop(context, const _MenuPick(_PickKind.help)),
-            ),
-            _ActionTile(
-              icon: CupertinoIcons.info,
-              label: '关于健康档案',
-              onTap: () =>
-                  Navigator.pop(context, const _MenuPick(_PickKind.about)),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-      ),
-    );
-  }
-}
-
-class _ActionTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  const _ActionTile(
-      {required this.icon, required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: Icon(icon, color: AppColors.textSecondary),
-      title: Text(label, style: const TextStyle(fontSize: 16)),
-      trailing:
-          const Icon(CupertinoIcons.chevron_forward, color: AppColors.textSecondary),
-      onTap: onTap,
-    );
+            ArchiveGroup(rows: [
+              ArchiveRow(
+                  CupertinoIcons.folder, '健康资料', () => pick(_PickKind.records)),
+              ArchiveRow(
+                  CupertinoIcons.person_2, '家庭成员', () => pick(_PickKind.family),
+                  color: CupertinoColors.systemBlue),
+              ArchiveRow(
+                  CupertinoIcons.shield, '数据与隐私', () => pick(_PickKind.privacy),
+                  color: CupertinoColors.systemIndigo),
+            ]),
+            const SizedBox(height: 16),
+            ArchiveGroup(rows: [
+              ArchiveRow(CupertinoIcons.question_circle, '使用帮助',
+                  () => pick(_PickKind.help),
+                  color: CupertinoColors.systemGrey),
+              ArchiveRow(
+                  CupertinoIcons.info, '关于健康档案', () => pick(_PickKind.about),
+                  color: CupertinoColors.systemGrey),
+            ]),
+          ]),
+        ));
   }
 }

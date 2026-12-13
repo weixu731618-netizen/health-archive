@@ -17,7 +17,8 @@ import '../models/body_area_health.dart';
 import '../models/danger_signals.dart';
 import '../models/report_models.dart'
     show ExamSummary, kUnlinkedReportType;
-import '../utils/file_image.dart';
+import '../widgets/archive_group.dart';
+import 'original_report_page.dart';
 import '../utils/format.dart';
 import '../utils/report_export.dart';
 import '../utils/report_image_save.dart';
@@ -283,7 +284,7 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
     return const Padding(
       padding: EdgeInsets.fromLTRB(24, 80, 24, 24),
       child: Text(
-        '没有可显示的报告。请从首页「拍报告 / 导入报告」添加。',
+        '没有可显示的报告。请从首页拍照或导入资料。',
         textAlign: TextAlign.center,
         style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
       ),
@@ -385,6 +386,10 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
               ],
             ),
           ),
+          if ((_report?.sourceImagePath ?? '').isNotEmpty) ...[
+            const SizedBox(height: 12),
+            _originalRow(_report!.sourceImagePath!),
+          ],
           if (_exam != null && !_exam!.isEmpty) ...[
             _ExamSummaryView(exam: _exam!),
           ],
@@ -438,8 +443,6 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
                   style:
                       TextStyle(fontSize: 14, color: AppColors.textSecondary)),
             ),
-          const HealthSectionHeader('原始报告'),
-          _buildOriginalImage(),
           const SizedBox(height: 24),
           // F7：分享入口只保留 AppBar 右上角图标，正文不再重复放按钮。
           // F8：删除是破坏性操作，放最底、用弱化的红色文字按钮，不与其它操作抢视觉。
@@ -494,50 +497,14 @@ class _ReportDetailPageState extends State<ReportDetailPage> {
     return list;
   }
 
-  Widget _buildOriginalImage() {
-    final path = _report?.sourceImagePath;
-    if (path == null || path.isEmpty) return _imagePlaceholder();
-    if (path.toLowerCase().endsWith('.pdf')) return _pdfOriginalCard();
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: buildLocalFileImage(path, height: 220),
-    );
-  }
-
-  Widget _pdfOriginalCard() {
-    return HealthCard(
-      child: HealthRow(
-        leading: const Icon(CupertinoIcons.doc_text, color: AppColors.primary),
-        title: 'PDF 原件',
-        subtitle: '用「分享 / 导出原件」发送或保存这份 PDF',
-        trailing: CupertinoButton(
-          padding: EdgeInsets.zero,
-          minimumSize: const Size(32, 32),
-          onPressed: _shareReport,
-          child: const Icon(CupertinoIcons.share, size: 20),
-        ),
-      ),
-    );
-  }
-
-  Widget _imagePlaceholder() {
-    return Container(
-      height: 140,
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      alignment: Alignment.center,
-      child: const Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(CupertinoIcons.photo, size: 36, color: AppColors.textSecondary),
-          SizedBox(height: 8),
-          Text('未保存原始图片',
-              style: TextStyle(fontSize: 14, color: AppColors.textSecondary)),
-        ],
-      ),
-    );
+  Widget _originalRow(String path) {
+    final pdf = path.toLowerCase().endsWith('.pdf');
+    return ArchiveGroup(rows: [
+      ArchiveRow(pdf ? CupertinoIcons.doc_text : CupertinoIcons.photo, '查看原始报告',
+        () => Navigator.of(context).push(CupertinoPageRoute<void>(
+          builder: (_) => OriginalReportPage(path: path, onShare: _shareReport))),
+        value: pdf ? 'PDF' : '图片'),
+    ]);
   }
 }
 

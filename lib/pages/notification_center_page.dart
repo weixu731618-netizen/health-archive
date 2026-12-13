@@ -6,10 +6,10 @@ import '../widgets/health_ui.dart';
 import '../widgets/ios_nav.dart';
 import '../utils/format.dart';
 
-/// 通知中心（§2-15）：首页铃铛进入。
+/// 通知中心（§2-15）：健康资料进入。
 /// 只展示「实际产生的通知 / 提醒」历史——复查提醒到期、服药提醒到点等，
 /// 数据来自 `notifications` 表（本地定时通知与远程 APNs 共用同一份）。
-/// 提醒的「管理」（新建复查提醒、服药计划、开关、时间）在「我的 → 提醒」，
+/// 提醒的「管理」（新建复查提醒、服药计划、开关、时间）在「健康资料 → 提醒管理」，
 /// 两者刻意分开，不混在一页。
 class NotificationCenterPage extends StatefulWidget {
   const NotificationCenterPage({super.key});

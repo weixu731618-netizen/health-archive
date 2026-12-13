@@ -638,7 +638,7 @@ class _FilterBarHeader extends SliverPersistentHeaderDelegate {
   bool shouldRebuild(_FilterBarHeader oldDelegate) => true;
 }
 
-/// 记录页第一层「资料类型」筛选胶囊。无水波纹，选中态浅色填充 + 主色描边。
+/// 记录页第一层「资料类型」筛选胶囊。无水波纹，选中态实色填充。
 class _TypePill extends StatelessWidget {
   final String label;
   final bool selected;
@@ -659,19 +659,17 @@ class _TypePill extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
           color: selected
-              ? AppColors.primary.withValues(alpha: 0.12)
+              ? AppColors.primary
               : Colors.white,
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? AppColors.primary : const Color(0xFFD9DEE3),
-          ),
+
         ),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 13,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            color: selected ? AppColors.primary : AppColors.textPrimary,
+            color: selected ? Colors.white : AppColors.textPrimary,
           ),
         ),
       ),

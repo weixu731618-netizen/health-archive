@@ -14,7 +14,7 @@ void main() {
     appDatabase = null;
   });
 
-  testWidgets('首页：铃铛 + 添加报告，不再有「最近」', (tester) async {
+  testWidgets('首页：直接建档和用药，不展示通知和待跟进', (tester) async {
     tester.view.physicalSize = const Size(800, 2000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -23,10 +23,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('首页'), findsWidgets);
-    expect(find.byIcon(CupertinoIcons.bell), findsOneWidget);
-    // 两个导入入口：拍报告（第一优先级）+ 上传截图或 PDF（统一识别，自动分流）
-    expect(find.text('拍报告'), findsOneWidget);
-    expect(find.text('上传截图或 PDF'), findsOneWidget);
+    expect(find.byIcon(CupertinoIcons.bell), findsNothing);
+    expect(find.text('待跟进'), findsNothing);
+    for (final label in ['拍照建档', '从相册导入', '从文件导入', '新增用药', '用药记录']) {
+      expect(find.text(label), findsOneWidget);
+    }
     // 「最近」整块已移除（那是「记录」Tab 的职责）
     expect(find.text('本人档案'), findsNothing);
     expect(find.text('最近'), findsNothing);
@@ -101,7 +102,7 @@ void main() {
     expect(find.text('ALT'), findsNothing);
   });
 
-  testWidgets('记录页右上角 + 弹出添加菜单，报告 → 拍照进入拍摄页', (tester) async {
+  testWidgets('记录页右上角 + 弹出添加菜单，一次选择直接拍照', (tester) async {
     await tester.pumpWidget(const HealthArchiveApp());
     await tester.pumpAndSettle();
 
@@ -112,15 +113,13 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    // 点右上角 + → 底部菜单浮出（复用首页那套添加菜单）
+    // 点右上角 + → 底部菜单浮出
     await tester.tap(find.byIcon(CupertinoIcons.add));
     await tester.pumpAndSettle();
-    expect(find.text('添加健康数据'), findsOneWidget);
-
-    // 报告 → 顺序弹「拍照 / 上传」
-    await tester.tap(find.text('拍报告 / 上传'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('拍照'));
+    expect(find.text('添加资料'), findsOneWidget);
+    expect(find.text('从文件导入'), findsOneWidget);
+    expect(find.text('从相册导入'), findsOneWidget);
+    await tester.tap(find.text('拍照建档'));
     // 不等待 settle（拍摄页可能因相机不可用一直加载）；推进几次路由过渡帧
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
