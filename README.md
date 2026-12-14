@@ -1,5 +1,9 @@
 # 健康档案 HealthArchive — MVP UI 原型 V0.1
 
+## 开源许可证
+
+除另有说明外，HealthArchive 的源代码采用 [GNU 通用公共许可证第 3 版](LICENSE)（`GPL-3.0-only`）。第三方依赖和素材遵循各自的许可证。
+
 面向中国成年用户的个人健康管理 App。当前为 V0.3：具备「手工录入检查指标 + 日常记录 + 本地保存 + 查看 + 编辑 + 删除」的真实健康数据能力。
 
 技术栈：Flutter + Dart + Material 3（浅色），支持 Android / iOS / Web。
